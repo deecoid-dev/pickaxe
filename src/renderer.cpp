@@ -1,0 +1,321 @@
+#include "renderer.h"
+
+#include "theme.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <GL/gl.h>
+
+#include <algorithm>
+#include <cmath>
+
+namespace px {
+namespace {
+
+float lightForNormal(const Vec3& normal) {
+    const Vec3 lightDirection = normalize(Vec3{0.35f, 0.62f, 0.80f});
+    const float diffuse = std::max(0.0f, dot(normal, lightDirection));
+    return 0.66f + diffuse * 0.34f;
+}
+
+void drawFaceFan(const Face& face, int textureWidth, int textureHeight, float brightness) {
+    if (face.polygon.size() < 3) {
+        return;
+    }
+    glColor3f(brightness, brightness, brightness);
+    glBegin(GL_TRIANGLE_FAN);
+    for (const Vec3& vertex : face.polygon) {
+        const Vec2 uv = face.textureCoord(vertex, textureWidth, textureHeight);
+        glTexCoord2f(uv.x, uv.y);
+        glVertex3f(vertex.x, vertex.y, vertex.z);
+    }
+    glEnd();
+}
+
+void drawPolygonOutline(const std::vector<Vec3>& polygon, float r, float g, float b, float a,
+                        float width) {
+    if (polygon.size() < 3) {
+        return;
+    }
+    glColor4f(r, g, b, a);
+    glLineWidth(width);
+    glBegin(GL_LINE_LOOP);
+    for (const Vec3& vertex : polygon) {
+        glVertex3f(vertex.x, vertex.y, vertex.z);
+    }
+    glEnd();
+}
+
+float chooseGridStep(const Camera& camera) {
+    const float height = std::max(std::fabs(camera.position.z), 1.0f);
+    float distance = std::max(height, length(Vec3{camera.position.x, camera.position.y, 0.0f}) *
+                                             0.06f);
+    float step = 64.0f;
+    while (distance > 4200.0f) {
+        step *= 2.0f;
+        distance *= 0.5f;
+    }
+    while (distance < 600.0f && step > 16.0f) {
+        step *= 0.5f;
+        distance *= 2.0f;
+    }
+    return step;
+}
+
+} // namespace
+
+void Renderer::render(const SceneRenderState& state, float displayWidth, float displayHeight) {
+    if (state.document == nullptr || state.textures == nullptr || state.rect.width < 2.0f ||
+        state.rect.height < 2.0f) {
+        return;
+    }
+    const ViewportRect& rect = state.rect;
+    const int px = static_cast<int>(std::round(rect.x));
+    const int pw = std::max(1, static_cast<int>(std::round(rect.width)));
+    const int ph = std::max(1, static_cast<int>(std::round(rect.height)));
+    const int py = std::max(0, static_cast<int>(std::round(displayHeight - rect.y - rect.height)));
+
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(px, py, pw, ph);
+    glViewport(px, py, pw, ph);
+
+    drawBackground(rect);
+    glDepthMask(GL_TRUE);
+    glClear(GL_DEPTH_BUFFER_BIT);
+
+    const float aspect = rect.width / std::max(rect.height, 1.0f);
+    glMatrixMode(GL_PROJECTION);
+    glLoadMatrixf(state.camera.projectionMatrix(aspect).m);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadMatrixf(state.camera.viewMatrix().m);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_COLOR_MATERIAL);
+    glShadeModel(GL_FLAT);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_LINE_SMOOTH);
+    glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
+
+    if (state.showGrid) {
+        drawGrid(state);
+    }
+    drawBrushes(state);
+
+    glDisable(GL_SCISSOR_TEST);
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glPopAttrib();
+}
+
+void Renderer::drawBackground(const ViewportRect& rect) {
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, 1.0, 0.0, 1.0, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+
+    const ImVec4 top = ImGui::ColorConvertU32ToFloat4(theme::viewportTopU32);
+    const ImVec4 bottom = ImGui::ColorConvertU32ToFloat4(theme::viewportBottomU32);
+    const ImVec4 horizon(0.095f, 0.115f, 0.14f, 1.0f);
+    glBegin(GL_QUADS);
+    glColor4f(top.x, top.y, top.z, 1.0f);
+    glVertex2f(0.0f, 1.0f);
+    glVertex2f(1.0f, 1.0f);
+    glColor4f(horizon.x, horizon.y, horizon.z, 1.0f);
+    glVertex2f(1.0f, 0.45f);
+    glVertex2f(0.0f, 0.45f);
+
+    glColor4f(horizon.x, horizon.y, horizon.z, 1.0f);
+    glVertex2f(0.0f, 0.45f);
+    glVertex2f(1.0f, 0.45f);
+    glColor4f(bottom.x, bottom.y, bottom.z, 1.0f);
+    glVertex2f(1.0f, 0.0f);
+    glVertex2f(0.0f, 0.0f);
+    glEnd();
+    (void)rect;
+}
+
+void Renderer::drawGrid(const SceneRenderState& state) {
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_BLEND);
+
+    const float step = chooseGridStep(state.camera);
+    const int lineCount = 64;
+    const float halfExtent = step * static_cast<float>(lineCount);
+    const float centerX =
+        std::floor(state.camera.position.x / step + 0.5f) * step;
+    const float centerY =
+        std::floor(state.camera.position.y / step + 0.5f) * step;
+    const float minX = centerX - halfExtent;
+    const float maxX = centerX + halfExtent;
+    const float minY = centerY - halfExtent;
+    const float maxY = centerY + halfExtent;
+
+    glLineWidth(1.0f);
+    glBegin(GL_LINES);
+    glColor4f(0.45f, 0.52f, 0.61f, 0.12f);
+    for (int i = -lineCount; i <= lineCount; ++i) {
+        if ((i % 8) == 0) {
+            continue;
+        }
+        const float x = centerX + static_cast<float>(i) * step;
+        const float y = centerY + static_cast<float>(i) * step;
+        glVertex3f(x, minY, 0.0f);
+        glVertex3f(x, maxY, 0.0f);
+        glVertex3f(minX, y, 0.0f);
+        glVertex3f(maxX, y, 0.0f);
+    }
+    glEnd();
+
+    glBegin(GL_LINES);
+    glColor4f(0.55f, 0.63f, 0.73f, 0.24f);
+    for (int i = -lineCount; i <= lineCount; i += 8) {
+        const float x = centerX + static_cast<float>(i) * step;
+        const float y = centerY + static_cast<float>(i) * step;
+        glVertex3f(x, minY, 0.0f);
+        glVertex3f(x, maxY, 0.0f);
+        glVertex3f(minX, y, 0.0f);
+        glVertex3f(maxX, y, 0.0f);
+    }
+    glEnd();
+
+    // World axes are useful for orientation while the grid itself follows the
+    // camera and therefore remains effectively infinite.
+    glLineWidth(1.5f);
+    glBegin(GL_LINES);
+    const float axisLength = step * 6.0f;
+    glColor4f(0.90f, 0.32f, 0.28f, 0.60f);
+    glVertex3f(-axisLength, 0.0f, 0.02f);
+    glVertex3f(axisLength, 0.0f, 0.02f);
+    glColor4f(0.38f, 0.82f, 0.43f, 0.58f);
+    glVertex3f(0.0f, -axisLength, 0.02f);
+    glVertex3f(0.0f, axisLength, 0.02f);
+    glEnd();
+
+    glDepthMask(GL_TRUE);
+}
+
+void Renderer::drawBrushes(const SceneRenderState& state) {
+    const MapDocument& document = *state.document;
+    const TextureLibrary& textures = *state.textures;
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.08f);
+    glCullFace(GL_BACK);
+
+    for (const Brush& brush : document.brushes) {
+        for (const Face& face : brush.faces) {
+            if (face.polygon.size() < 3) {
+                continue;
+            }
+            const TextureAsset& texture = textures.resolve(face.texture);
+            glBindTexture(GL_TEXTURE_2D, texture.glTexture);
+            const float brightness = lightForNormal(face.normal);
+            drawFaceFan(face, texture.width, texture.height, brightness);
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDisable(GL_ALPHA_TEST);
+
+    // Subtle edge pass.
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_BLEND);
+    glDepthMask(GL_FALSE);
+    glLineWidth(1.0f);
+    glColor4f(0.02f, 0.025f, 0.03f, 0.46f);
+    for (const Brush& brush : document.brushes) {
+        for (const Face& face : brush.faces) {
+            if (face.polygon.size() < 3) {
+                continue;
+            }
+            glBegin(GL_LINE_LOOP);
+            for (const Vec3& vertex : face.polygon) {
+                glVertex3f(vertex.x, vertex.y, vertex.z);
+            }
+            glEnd();
+        }
+    }
+
+    // Selection highlights are drawn on top of the scene so they remain easy
+    // to find even on busy maps.
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    const Brush* selectedBrush = document.brushById(state.selectedBrushId);
+    if (selectedBrush != nullptr) {
+        for (size_t i = 0; i < selectedBrush->faces.size(); ++i) {
+            const Face& face = selectedBrush->faces[i];
+            if (face.polygon.size() < 3) {
+                continue;
+            }
+            if (static_cast<int>(i) == state.selectedFace) {
+                drawPolygonOutline(face.polygon, 1.0f, 0.62f, 0.24f, 1.0f, 2.5f);
+            } else {
+                drawPolygonOutline(face.polygon, 1.0f, 0.60f, 0.22f, 0.42f, 1.2f);
+            }
+        }
+    }
+
+    if (state.hoveredBrushId != 0 &&
+        (state.hoveredBrushId != state.selectedBrushId || state.hoveredFace != state.selectedFace)) {
+        if (const Brush* hoverBrush = document.brushById(state.hoveredBrushId)) {
+            if (state.hoveredFace >= 0 &&
+                state.hoveredFace < static_cast<int>(hoverBrush->faces.size())) {
+                drawPolygonOutline(hoverBrush->faces[state.hoveredFace].polygon, 1.0f, 0.86f,
+                                   0.65f, 0.75f, 1.75f);
+            }
+        }
+    }
+
+    // Translucent face overlay.
+    if (selectedBrush != nullptr && state.selectedFace >= 0 &&
+        state.selectedFace < static_cast<int>(selectedBrush->faces.size())) {
+        const Face& face = selectedBrush->faces[state.selectedFace];
+        if (face.polygon.size() >= 3) {
+            glEnable(GL_DEPTH_TEST);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glPolygonOffset(-1.0f, -1.0f);
+            glColor4f(1.0f, 0.62f, 0.24f, 0.22f);
+            glBegin(GL_TRIANGLE_FAN);
+            for (const Vec3& vertex : face.polygon) {
+                glVertex3f(vertex.x, vertex.y, vertex.z);
+            }
+            glEnd();
+            glDisable(GL_POLYGON_OFFSET_FILL);
+            glDisable(GL_DEPTH_TEST);
+        }
+    }
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glLineWidth(1.0f);
+}
+
+} // namespace px

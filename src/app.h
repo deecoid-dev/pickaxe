@@ -1,0 +1,189 @@
+#pragma once
+
+#include "camera.h"
+#include "map.h"
+#include "renderer.h"
+#include "texture.h"
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+struct ImVec2;
+
+namespace px {
+
+struct ViewportRect;
+
+class App {
+public:
+    App();
+    ~App();
+
+    bool initialize(void* windowHandle, const std::filesystem::path& executableDirectory,
+                    const std::string& initialMapPath, std::string& error);
+    void shutdown();
+
+    // Builds the Dear ImGui frame. Call between ImGui::NewFrame() and
+    // ImGui::Render().
+    void frame();
+
+    // Draws the OpenGL scene. Call after ImGui::Render() and before the ImGui
+    // backend render call.
+    void renderScene();
+
+    bool wantsQuit() const { return wantsQuit_; }
+    void requestClose();
+    void queueDroppedFiles(const std::vector<std::filesystem::path>& files);
+    std::wstring windowTitle() const;
+
+private:
+    enum class Tool { Select, Box };
+    enum class PendingAction { None, NewMap, OpenMap, Quit };
+    enum class ToastKind { Info, Success, Error };
+
+    struct FaceHit {
+        bool hit = false;
+        int brushId = 0;
+        int faceIndex = -1;
+        float distance = 0.0f;
+        Vec3 position;
+    };
+
+    // Layout and frame helpers
+    void updateSelectionValidity();
+    void handleGlobalShortcuts(bool modalOpen);
+    void drawMainMenu(float& menuHeight);
+    void drawToolbar(float top, float height, float windowWidth);
+    void drawLeftPanel(float x, float y, float width, float height);
+    void drawRightPanel(float x, float y, float width, float height);
+    void drawViewport(float x, float y, float width, float height);
+    void interact2D(const ViewportRect& rect, bool hovered);
+    void draw2D(const ViewportRect& rect, bool hovered);
+    void interact3D(const ViewportRect& rect, bool hovered);
+    void draw3DOverlay(const ViewportRect& rect, bool hovered);
+    void drawStatusBar(float y, float height, float windowWidth);
+    void drawModals();
+    void drawTextureBrowser(float height);
+    void drawPropertiesPanel(float height);
+
+    // Editing
+    void createBoxFromFields();
+    void createBox(const Vec3& minimum, const Vec3& maximum);
+    void duplicateSelectedBrush();
+    void deleteSelectedBrush();
+    void applyActiveTexture(bool allFaces);
+    void setSelectionBare(bool allFaces);
+    void fitSelectedFaces(bool allFaces);
+    void setActiveTexture(const std::string& name);
+    void selectBrush(int brushId, int faceIndex);
+    void clearSelection();
+    void validateSelectedFace();
+
+    // File operations
+    void requestAction(PendingAction action);
+    void executeAction(PendingAction action);
+    void newMap();
+    bool openMapPath(const std::filesystem::path& path);
+    void openMapWithDialog();
+    bool saveDocument();
+    bool saveDocumentAs();
+    void importTexturesWithDialog();
+    void importTexturePaths(const std::vector<std::filesystem::path>& files);
+    void processDroppedFiles();
+
+    // Views and selection
+    AABB mapBounds() const;
+    AABB selectionBounds() const;
+    void frameAll(bool resetOrientation);
+    void frameSelection();
+    void fitTopView(const AABB& bounds);
+    FaceHit pickFace(const ViewportRect& rect, const ImVec2& mouse) const;
+    int pickBrush2D(const Vec2& worldPoint) const;
+    ImVec2 worldTo2D(const Vec2& point, const ViewportRect& rect) const;
+    Vec2 screenTo2D(const ImVec2& screen, const ViewportRect& rect) const;
+    Vec2 snapPoint(const Vec2& point) const;
+    int textureCount() const;
+
+    // Notifications
+    void setStatus(const std::string& text, ToastKind kind = ToastKind::Info);
+    void showError(const std::string& title, const std::string& message);
+    void updateWindowStatusFromMap();
+
+    // Dialog/native window access
+    void* windowHandle_ = nullptr;
+    std::filesystem::path executableDirectory_;
+
+    MapDocument map_;
+    TextureLibrary textures_;
+    Renderer renderer_;
+    Camera camera_;
+
+    int selectedBrushId_ = 0;
+    int selectedFace_ = -1;
+    int hoveredBrushId_ = 0;
+    int hoveredFace_ = -1;
+    int hoveredBrush2D_ = 0;
+
+    Tool tool_ = Tool::Select;
+    float snap_ = 16.0f;
+    float brushWidth_ = 128.0f;
+    float brushDepth_ = 128.0f;
+    float brushHeight_ = 128.0f;
+    float brushBaseZ_ = 0.0f;
+    bool autoFitTextures_ = true;
+
+    std::string activeTextureName_ = kUnassignedTexture;
+    char textureSearch_[128] = {};
+
+    bool showGrid_ = true;
+    bool showControlsPopupRequest_ = false;
+    bool showAboutPopupRequest_ = false;
+
+    // Viewport split
+    ViewportRect rect2D_;
+    ViewportRect rect3D_;
+    float viewportSplit_ = 0.49f;
+    bool splitterActive_ = false;
+
+    // 2D view
+    Vec2 view2DCenter_{0.0f, 0.0f};
+    float view2DZoom_ = 0.32f;
+    bool panning2D_ = false;
+    bool boxDragActive_ = false;
+    Vec2 boxDragStart_;
+    Vec2 boxDragCurrent_;
+    bool moveActive_ = false;
+    Vec2 moveStartSnapped_;
+    Vec2 moveDelta_;
+    Brush moveOriginal_;
+    bool cursorIn2D_ = false;
+    Vec2 cursorWorld2D_;
+    bool cursorIn3D_ = false;
+
+    // 3D view
+    bool looking3D_ = false;
+    float flySpeed_ = 720.0f;
+
+    // Status line
+    std::string statusText_ = "Ready";
+    ToastKind statusKind_ = ToastKind::Info;
+    
+    // Modal / dialog state
+    PendingAction pendingAction_ = PendingAction::None;
+    bool requestUnsavedPopup_ = false;
+    bool unsavedPopupOpen_ = false;
+    bool requestErrorPopup_ = false;
+    bool errorPopupOpen_ = false;
+    std::string errorTitle_;
+    std::string errorMessage_;
+    std::string lastSaveError_;
+
+    std::vector<std::filesystem::path> pendingDroppedFiles_;
+    bool wantsQuit_ = false;
+    bool firstFrame_ = true;
+
+    std::string startupError_;
+};
+
+} // namespace px

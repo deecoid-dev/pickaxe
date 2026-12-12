@@ -1,0 +1,2460 @@
+#include "app.h"
+
+#include "platform.h"
+#include "theme.h"
+
+#include "imgui.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <set>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace px {
+namespace {
+
+constexpr ImGuiWindowFlags kFixedWindowFlags =
+    ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+    ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+    ImGuiWindowFlags_NoBringToFrontOnFocus;
+
+constexpr ImGuiWindowFlags kPanelFlags =
+    kFixedWindowFlags | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+
+constexpr ImGuiWindowFlags kViewportFlags =
+    kFixedWindowFlags | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+    ImGuiWindowFlags_NoBackground;
+
+constexpr ImU32 kWarningU32 = IM_COL32(255, 185, 92, 255);
+constexpr ImU32 kErrorU32 = IM_COL32(255, 107, 92, 255);
+constexpr ImU32 kSuccessU32 = IM_COL32(125, 209, 139, 255);
+
+float S(float value) {
+    return value * theme::uiScale;
+}
+
+std::string lowerCopy(std::string_view text) {
+    std::string result(text);
+    std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return result;
+}
+
+bool containsNoCase(std::string_view haystack, std::string_view needle) {
+    if (needle.empty()) {
+        return true;
+    }
+    return lowerCopy(haystack).find(lowerCopy(needle)) != std::string::npos;
+}
+
+std::string displayTextureName(const std::string& texture) {
+    if (texture.empty() || texture == kUnassignedTexture) {
+        return "Bare";
+    }
+    return texture;
+}
+
+std::string joinMessages(const std::vector<std::string>& messages, size_t limit = 8) {
+    std::string joined;
+    const size_t count = std::min(messages.size(), limit);
+    for (size_t i = 0; i < count; ++i) {
+        if (!joined.empty()) {
+            joined += "\n";
+        }
+        joined += messages[i];
+    }
+    if (messages.size() > limit) {
+        joined += "\n... and " + std::to_string(messages.size() - limit) + " more";
+    }
+    return joined;
+}
+
+void drawSectionHeader(const char* label) {
+    ImGui::Dummy(ImVec2(0.0f, S(3.0f)));
+    ImGui::PushFont(theme::boldFont);
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::accent());
+    ImGui::TextUnformatted(label);
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::PushStyleColor(ImGuiCol_Separator, IM_COL32(58, 66, 78, 255));
+    ImGui::Separator();
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(0.0f, S(1.0f)));
+}
+
+void wrappedMuted(const char* text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+}
+
+bool accentButton(const char* label, const ImVec2& size = ImVec2(0.0f, 0.0f)) {
+    ImGui::PushStyleColor(ImGuiCol_Button, theme::accent());
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 0.70f, 0.38f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::accentDim());
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.075f, 0.06f, 1.0f));
+    const bool clicked = ImGui::Button(label, size);
+    ImGui::PopStyleColor(4);
+    return clicked;
+}
+
+void tooltipText(const char* text) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", text);
+    }
+}
+
+ImTextureID textureId(unsigned int glTexture) {
+    return static_cast<ImTextureID>(glTexture);
+}
+
+void drawCheckerboard(ImDrawList* drawList, const ImVec2& minimum, const ImVec2& maximum,
+                      float cell, float rounding) {
+    drawList->AddRectFilled(minimum, maximum, IM_COL32(22, 25, 30, 255), rounding);
+    drawList->PushClipRect(minimum, maximum, true);
+    bool alternate = false;
+    for (float y = minimum.y; y < maximum.y; y += cell) {
+        bool rowAlternate = alternate;
+        for (float x = minimum.x; x < maximum.x; x += cell) {
+            const ImU32 color =
+                rowAlternate ? IM_COL32(48, 53, 62, 255) : IM_COL32(35, 39, 46, 255);
+            drawList->AddRectFilled(ImVec2(x, y),
+                                    ImVec2(std::min(x + cell, maximum.x),
+                                           std::min(y + cell, maximum.y)),
+                                    color);
+            rowAlternate = !rowAlternate;
+        }
+        alternate = !alternate;
+    }
+    drawList->PopClipRect();
+}
+
+void drawTexturePreview(ImDrawList* drawList, const TextureAsset& texture, const ImVec2& minimum,
+                        const ImVec2& maximum, float rounding) {
+    drawCheckerboard(drawList, minimum, maximum, S(8.0f), rounding);
+    if (texture.glTexture != 0) {
+        drawList->AddImageRounded(textureId(texture.glTexture), minimum, maximum, ImVec2(0.0f, 1.0f),
+                                  ImVec2(1.0f, 0.0f), IM_COL32_WHITE, rounding);
+    }
+}
+
+void drawPaneHeader(ImDrawList* drawList, const ImVec2& minimum, const ImVec2& maximum,
+                    const char* title, const char* subtitle, bool accentLine) {
+    drawList->AddRectFilled(minimum, maximum, IM_COL32(24, 29, 36, 255));
+    drawList->AddLine(ImVec2(minimum.x, maximum.y - 1.0f),
+                      ImVec2(maximum.x, maximum.y - 1.0f), IM_COL32(46, 54, 65, 255), 1.0f);
+    if (accentLine) {
+        drawList->AddRectFilled(minimum, ImVec2(minimum.x + S(3.0f), maximum.y),
+                                theme::accentU32);
+    }
+    ImFont* previous = ImGui::GetFont();
+    ImGui::PushFont(theme::boldFont);
+    drawList->AddText(ImVec2(minimum.x + S(12.0f),
+                             minimum.y + (maximum.y - minimum.y - ImGui::GetFontSize()) * 0.5f),
+                      theme::textU32, title);
+    ImGui::PopFont();
+    (void)previous;
+
+    ImFont* subtitleFont = theme::regularFont != nullptr ? theme::regularFont : ImGui::GetFont();
+    const ImVec2 subtitleSize = subtitleFont->CalcTextSizeA(ImGui::GetFontSize() * 0.82f,
+                                                             FLT_MAX, 0.0f, subtitle);
+    drawList->AddText(subtitleFont, ImGui::GetFontSize() * 0.82f,
+                      ImVec2(maximum.x - subtitleSize.x - S(12.0f),
+                             minimum.y + (maximum.y - minimum.y - subtitleSize.y) * 0.5f),
+                      theme::textMutedU32, subtitle);
+}
+
+void toolbarSeparator() {
+    ImGui::SameLine(0.0f, S(6.0f));
+    const ImVec2 position = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(S(1.0f), S(24.0f)));
+    ImGui::GetWindowDrawList()->AddLine(ImVec2(position.x, position.y + S(2.0f)),
+                                        ImVec2(position.x, position.y + S(24.0f)),
+                                        theme::borderU32, 1.0f);
+    ImGui::SameLine(0.0f, S(9.0f));
+}
+
+ImVec2 clampTooltipPosition(const ImVec2& position, const ImVec2& size, const ImVec2& boundsMax) {
+    return ImVec2(std::min(position.x, boundsMax.x - size.x - S(6.0f)),
+                  std::min(position.y, boundsMax.y - size.y - S(6.0f)));
+}
+
+} // namespace
+
+App::App() = default;
+App::~App() = default;
+
+bool App::initialize(void* windowHandle, const std::filesystem::path& executableDirectory,
+                     const std::string& initialMapPath, std::string& error) {
+    windowHandle_ = windowHandle;
+    executableDirectory_ = executableDirectory;
+
+    map_.newDocument();
+    clearSelection();
+    camera_.position = {-640.0f, -640.0f, 520.0f};
+    camera_.yaw = -135.0f;
+    camera_.pitch = -26.0f;
+    view2DCenter_ = {0.0f, 0.0f};
+    view2DZoom_ = 0.32f;
+    activeTextureName_ = kUnassignedTexture;
+
+    if (!textures_.initialize(executableDirectory_)) {
+        error = "Could not initialize the texture library.";
+        return false;
+    }
+
+    const auto& startupWarnings = textures_.startupWarnings();
+    if (!startupWarnings.empty()) {
+        setStatus(std::to_string(startupWarnings.size()) +
+                      " texture file(s) could not be loaded. See the texture folder.",
+                  ToastKind::Error);
+    } else {
+        setStatus("Ready. Import textures, then draw a box in the Top view.", ToastKind::Info);
+    }
+
+    if (!initialMapPath.empty()) {
+        openMapPath(utf8ToPath(initialMapPath));
+    } else {
+        AABB defaultBounds;
+        defaultBounds.expand(Vec3{-256.0f, -256.0f, 0.0f});
+        defaultBounds.expand(Vec3{256.0f, 256.0f, 128.0f});
+        camera_.resetAt(defaultBounds, 1.6f);
+        fitTopView(defaultBounds);
+    }
+
+    error.clear();
+    return true;
+}
+
+void App::shutdown() {
+    textures_.shutdown();
+}
+
+std::wstring App::windowTitle() const {
+    std::string title = "Pickaxe - " + map_.displayName();
+    if (map_.modified) {
+        title += " *";
+    }
+    return utf8ToPath(title).wstring();
+}
+
+void App::requestClose() {
+    if (wantsQuit_) {
+        return;
+    }
+    requestAction(PendingAction::Quit);
+}
+
+void App::queueDroppedFiles(const std::vector<std::filesystem::path>& files) {
+    pendingDroppedFiles_.insert(pendingDroppedFiles_.end(), files.begin(), files.end());
+}
+
+void App::frame() {
+    processDroppedFiles();
+    updateSelectionValidity();
+
+    ImGuiIO& io = ImGui::GetIO();
+    const bool modalOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    handleGlobalShortcuts(modalOpen);
+
+    float menuHeight = 0.0f;
+    drawMainMenu(menuHeight);
+    const float toolbarHeight = S(56.0f);
+    const float statusHeight = S(28.0f);
+    drawToolbar(menuHeight, toolbarHeight, io.DisplaySize.x);
+
+    const float contentTop = menuHeight + toolbarHeight;
+    const float contentHeight = std::max(1.0f, io.DisplaySize.y - contentTop - statusHeight);
+    float leftWidth = std::min(S(252.0f), io.DisplaySize.x * 0.22f);
+    float rightWidth = std::min(S(354.0f), io.DisplaySize.x * 0.28f);
+    leftWidth = std::max(leftWidth, S(190.0f));
+    rightWidth = std::max(rightWidth, S(270.0f));
+    const float centerWidth =
+        std::max(S(260.0f), io.DisplaySize.x - leftWidth - rightWidth);
+
+    drawLeftPanel(0.0f, contentTop, leftWidth, contentHeight);
+    drawRightPanel(io.DisplaySize.x - rightWidth, contentTop, rightWidth, contentHeight);
+    drawViewport(leftWidth, contentTop, centerWidth, contentHeight);
+    drawStatusBar(io.DisplaySize.y - statusHeight, statusHeight, io.DisplaySize.x);
+    drawModals();
+
+    if (firstFrame_) {
+        // The view panes receive their real screen rectangles only once the
+        // first layout pass has run, so re-frame the initial document here
+        // instead of relying on the default rectangles from initialize().
+        AABB bounds = mapBounds();
+        if (!bounds.valid()) {
+            bounds.expand(Vec3{-256.0f, -256.0f, 0.0f});
+            bounds.expand(Vec3{256.0f, 256.0f, 128.0f});
+        }
+        const float aspect = rect3D_.height > 2.0f
+                                 ? rect3D_.width / std::max(rect3D_.height, 1.0f)
+                                 : 1.0f;
+        camera_.resetAt(bounds, aspect);
+        fitTopView(bounds);
+        firstFrame_ = false;
+    }
+}
+
+void App::renderScene() {
+    ImGuiIO& io = ImGui::GetIO();
+    if (rect3D_.width < 2.0f || rect3D_.height < 2.0f) {
+        return;
+    }
+    SceneRenderState state;
+    state.document = &map_;
+    state.textures = &textures_;
+    state.camera = camera_;
+    state.rect = rect3D_;
+    state.selectedBrushId = selectedBrushId_;
+    state.selectedFace = selectedFace_;
+    state.hoveredBrushId = hoveredBrushId_;
+    state.hoveredFace = hoveredFace_;
+    state.showGrid = showGrid_;
+    renderer_.render(state, io.DisplaySize.x, io.DisplaySize.y);
+}
+
+void App::updateSelectionValidity() {
+    if (selectedBrushId_ != 0 && map_.brushById(selectedBrushId_) == nullptr) {
+        clearSelection();
+    }
+    if (hoveredBrushId_ != 0 && map_.brushById(hoveredBrushId_) == nullptr) {
+        hoveredBrushId_ = 0;
+        hoveredFace_ = -1;
+    }
+    if (hoveredBrush2D_ != 0 && map_.brushById(hoveredBrush2D_) == nullptr) {
+        hoveredBrush2D_ = 0;
+    }
+    validateSelectedFace();
+}
+
+void App::handleGlobalShortcuts(bool modalOpen) {
+    ImGuiIO& io = ImGui::GetIO();
+    const bool typing = io.WantTextInput;
+    if (modalOpen || typing) {
+        return;
+    }
+
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) {
+        requestAction(PendingAction::NewMap);
+    }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+        requestAction(PendingAction::OpenMap);
+    }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+        if (io.KeyShift) {
+            saveDocumentAs();
+        } else {
+            saveDocument();
+        }
+    }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_I, false)) {
+        importTexturesWithDialog();
+    }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_T, false)) {
+        applyActiveTexture(selectedFace_ < 0);
+    }
+    if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+        deleteSelectedBrush();
+    }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
+        duplicateSelectedBrush();
+    }
+    if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+        frameSelection();
+    }
+    if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Home, false)) {
+        frameAll(false);
+    }
+    if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_B, false)) {
+        tool_ = Tool::Box;
+        setStatus("Box tool - drag in the Top view to create a brush.");
+    }
+    if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) {
+        tool_ = Tool::Select;
+        setStatus("Select tool.");
+    }
+    if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        if (boxDragActive_) {
+            boxDragActive_ = false;
+        }
+        if (moveActive_) {
+            if (Brush* brush = map_.brushById(moveOriginal_.id)) {
+                *brush = moveOriginal_;
+            }
+            moveActive_ = false;
+            moveDelta_ = {0.0f, 0.0f};
+        }
+        clearSelection();
+    }
+}
+
+void App::drawMainMenu(float& menuHeight) {
+    if (!ImGui::BeginMainMenuBar()) {
+        menuHeight = 0.0f;
+        return;
+    }
+    menuHeight = ImGui::GetWindowSize().y;
+
+    if (ImGui::BeginMenu("File")) {
+        if (ImGui::MenuItem("New Map", "Ctrl+N")) {
+            requestAction(PendingAction::NewMap);
+        }
+        if (ImGui::MenuItem("Open Map...", "Ctrl+O")) {
+            requestAction(PendingAction::OpenMap);
+        }
+        if (ImGui::MenuItem("Save", "Ctrl+S")) {
+            saveDocument();
+        }
+        if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S")) {
+            saveDocumentAs();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Import Textures...", "Ctrl+I")) {
+            importTexturesWithDialog();
+        }
+        if (ImGui::MenuItem("Open Textures Folder")) {
+            showInExplorer(textures_.textureFolder());
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Exit")) {
+            requestClose();
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Edit")) {
+        Brush* selected = map_.brushById(selectedBrushId_);
+        if (ImGui::MenuItem("Apply Active Texture", "Ctrl+T", false, selected != nullptr)) {
+            applyActiveTexture(selectedFace_ < 0);
+        }
+        if (ImGui::MenuItem("Make Selection Bare", nullptr, false, selected != nullptr)) {
+            setSelectionBare(true);
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Duplicate Brush", "Ctrl+D", false, selected != nullptr)) {
+            duplicateSelectedBrush();
+        }
+        if (ImGui::MenuItem("Delete Brush", "Del", false, selected != nullptr)) {
+            deleteSelectedBrush();
+        }
+        if (ImGui::MenuItem("Deselect", "Esc", false, selected != nullptr)) {
+            clearSelection();
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("View")) {
+        if (ImGui::MenuItem("Frame Selection", "F")) {
+            frameSelection();
+        }
+        if (ImGui::MenuItem("Frame All", "Home")) {
+            frameAll(false);
+        }
+        if (ImGui::MenuItem("Reset Camera")) {
+            frameAll(true);
+        }
+        ImGui::Separator();
+        ImGui::MenuItem("Show Grid", nullptr, &showGrid_);
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Tools")) {
+        if (ImGui::MenuItem("Select", "V", tool_ == Tool::Select)) {
+            tool_ = Tool::Select;
+        }
+        if (ImGui::MenuItem("Box", "B", tool_ == Tool::Box)) {
+            tool_ = Tool::Box;
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Help")) {
+        if (ImGui::MenuItem("Controls")) {
+            showControlsPopupRequest_ = true;
+        }
+        if (ImGui::MenuItem("About Pickaxe")) {
+            showAboutPopupRequest_ = true;
+        }
+        ImGui::EndMenu();
+    }
+
+    ImGui::EndMainMenuBar();
+}
+
+void App::drawToolbar(float top, float height, float windowWidth) {
+    ImGui::SetNextWindowPos(ImVec2(0.0f, top));
+    ImGui::SetNextWindowSize(ImVec2(windowWidth, height));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.105f, 0.123f, 0.145f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(12.0f), S(7.0f)));
+    ImGui::Begin("##toolbar", nullptr,
+                 kFixedWindowFlags | ImGuiWindowFlags_NoScrollbar |
+                     ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoNav);
+
+    const float buttonHeight = S(27.0f);
+    if (ImGui::Button("New", ImVec2(0.0f, buttonHeight))) {
+        requestAction(PendingAction::NewMap);
+    }
+    tooltipText("New map (Ctrl+N)");
+    ImGui::SameLine();
+    if (ImGui::Button("Open", ImVec2(0.0f, buttonHeight))) {
+        requestAction(PendingAction::OpenMap);
+    }
+    tooltipText("Open .map (Ctrl+O)");
+    ImGui::SameLine();
+    if (ImGui::Button("Save", ImVec2(0.0f, buttonHeight))) {
+        saveDocument();
+    }
+    tooltipText("Save map (Ctrl+S)");
+    ImGui::SameLine();
+    if (ImGui::Button("Import textures", ImVec2(0.0f, buttonHeight))) {
+        importTexturesWithDialog();
+    }
+    tooltipText("Import PNG / JPG / TGA / BMP / GIF / PSD / HDR");
+
+    toolbarSeparator();
+
+    auto toolButton = [&](const char* label, Tool tool, const char* tooltip) {
+        const bool active = tool_ == tool;
+        if (active) {
+            ImGui::PushStyleColor(ImGuiCol_Button, theme::accentDim());
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.90f, 0.54f, 0.20f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.07f, 0.065f, 0.05f, 1.0f));
+        }
+        if (ImGui::Button(label, ImVec2(S(68.0f), buttonHeight))) {
+            tool_ = tool;
+            if (tool == Tool::Box) {
+                setStatus("Box tool - drag in the Top view to create a brush.");
+            }
+        }
+        if (active) {
+            ImGui::PopStyleColor(3);
+        }
+        tooltipText(tooltip);
+    };
+    toolButton("Select", Tool::Select, "Select brushes and faces (V)");
+    ImGui::SameLine();
+    toolButton("Box", Tool::Box, "Draw a new brush in the Top view (B)");
+
+    ImGui::SameLine(0.0f, S(14.0f));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Snap");
+    ImGui::SameLine(0.0f, S(6.0f));
+    static const char* kSnapLabels = "1\0" "2\0" "4\0" "8\0" "16\0" "32\0" "64\0" "128\0";
+    static const float kSnapValues[] = {1.0f, 2.0f, 4.0f, 8.0f, 16.0f, 32.0f, 64.0f, 128.0f};
+    int snapIndex = 4;
+    for (int i = 0; i < 8; ++i) {
+        if (std::fabs(kSnapValues[i] - snap_) < 0.01f) {
+            snapIndex = i;
+            break;
+        }
+    }
+    ImGui::SetNextItemWidth(S(62.0f));
+    if (ImGui::Combo("##snap", &snapIndex, kSnapLabels)) {
+        snap_ = kSnapValues[std::clamp(snapIndex, 0, 7)];
+    }
+    tooltipText("Grid snap in world units");
+
+    toolbarSeparator();
+
+    const TextureAsset* activeTexture = textures_.findForFace(activeTextureName_);
+    if (activeTexture == nullptr) {
+        activeTexture = &textures_.bareTexture();
+    }
+    if (activeTexture != nullptr && activeTexture->glTexture != 0) {
+        const ImVec2 thumbnailMin = ImGui::GetCursorScreenPos();
+        const ImVec2 thumbnailMax(thumbnailMin.x + S(26.0f), thumbnailMin.y + S(26.0f));
+        ImGui::Dummy(ImVec2(S(26.0f), S(26.0f)));
+        drawTexturePreview(ImGui::GetWindowDrawList(), *activeTexture, thumbnailMin,
+                           thumbnailMax, S(3.0f));
+        ImGui::GetWindowDrawList()->AddRect(thumbnailMin, thumbnailMax, theme::borderU32,
+                                            S(3.0f));
+        ImGui::SameLine(0.0f, S(7.0f));
+        ImGui::BeginGroup();
+        ImGui::TextDisabled("Active texture");
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::accent());
+        ImGui::TextUnformatted(activeTexture->bare ? "Bare" : activeTexture->name.c_str());
+        ImGui::PopStyleColor();
+        ImGui::EndGroup();
+    }
+
+    std::string documentLabel = map_.displayName();
+    if (map_.modified) {
+        documentLabel += " *";
+    }
+    const float documentWidth = ImGui::CalcTextSize(documentLabel.c_str()).x;
+    const float targetX = windowWidth - documentWidth - S(18.0f);
+    if (targetX > ImGui::GetCursorPosX() + S(20.0f)) {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(targetX);
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text,
+                              map_.modified ? theme::accent()
+                                            : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextUnformatted(documentLabel.c_str());
+        ImGui::PopStyleColor();
+    }
+
+    const ImVec2 windowPos = ImGui::GetWindowPos();
+    const ImVec2 windowSize = ImGui::GetWindowSize();
+    ImGui::GetWindowDrawList()->AddLine(
+        ImVec2(windowPos.x, windowPos.y + windowSize.y - 1.0f),
+        ImVec2(windowPos.x + windowSize.x, windowPos.y + windowSize.y - 1.0f),
+        IM_COL32(42, 49, 59, 255), 1.0f);
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
+void App::drawLeftPanel(float x, float y, float width, float height) {
+    ImGui::SetNextWindowPos(ImVec2(x, y));
+    ImGui::SetNextWindowSize(ImVec2(width, height));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.098f, 0.114f, 0.133f, 1.0f));
+    ImGui::Begin("##left_panel", nullptr,
+                 kFixedWindowFlags | ImGuiWindowFlags_NoBringToFrontOnFocus);
+
+    drawSectionHeader("BRUSH CREATION");
+    ImGui::TextDisabled("Tool");
+    ImGui::SameLine();
+    ImGui::TextUnformatted(tool_ == Tool::Box ? "Box" : "Select");
+
+    if (ImGui::BeginTable("##brush_dimensions", 2,
+                          ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings)) {
+        auto dimensionField = [](const char* label, const char* id, float* value) {
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", label);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::InputFloat(id, value, 8.0f, 64.0f, "%.0f");
+        };
+        ImGui::TableNextRow();
+        dimensionField("Width (X)", "##brush_width", &brushWidth_);
+        dimensionField("Depth (Y)", "##brush_depth", &brushDepth_);
+        ImGui::TableNextRow();
+        dimensionField("Height (Z)", "##brush_height", &brushHeight_);
+        dimensionField("Base Z", "##brush_base", &brushBaseZ_);
+        ImGui::EndTable();
+    }
+    brushWidth_ = std::max(1.0f, brushWidth_);
+    brushDepth_ = std::max(1.0f, brushDepth_);
+    brushHeight_ = std::max(1.0f, brushHeight_);
+
+    const float fullWidth = ImGui::GetContentRegionAvail().x;
+    if (accentButton("Create box at view center", ImVec2(fullWidth, S(28.0f)))) {
+        createBoxFromFields();
+    }
+    tooltipText("Uses the current Top view center and the dimensions above");
+
+    wrappedMuted("Tip: pick Box in the toolbar and drag directly in the Top view. "
+                 "A new brush inherits the active texture.");
+
+    ImGui::Checkbox("Auto-fit texture on apply", &autoFitTextures_);
+    tooltipText("Scale U/V so the texture covers the selected face or brush");
+
+    ImGui::Spacing();
+    drawSectionHeader("ACTIVE TEXTURE");
+    const TextureAsset* activeTexture = textures_.findForFace(activeTextureName_);
+    if (activeTexture == nullptr) {
+        activeTexture = &textures_.bareTexture();
+    }
+    if (activeTexture != nullptr) {
+        const ImVec2 previewMin = ImGui::GetCursorScreenPos();
+        const float previewSize = S(56.0f);
+        const ImVec2 previewMax(previewMin.x + previewSize, previewMin.y + previewSize);
+        ImGui::Dummy(ImVec2(previewSize, previewSize));
+        drawTexturePreview(ImGui::GetWindowDrawList(), *activeTexture, previewMin,
+                           previewMax, S(4.0f));
+        ImGui::GetWindowDrawList()->AddRect(previewMin, previewMax, theme::borderU32,
+                                            S(4.0f));
+        ImGui::SameLine(0.0f, S(10.0f));
+        ImGui::BeginGroup();
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::accent());
+        ImGui::TextWrapped("%s", activeTexture->bare ? "Bare / untextured"
+                                                     : activeTexture->name.c_str());
+        ImGui::PopStyleColor();
+        if (!activeTexture->bare) {
+            ImGui::TextDisabled("%d x %d px", activeTexture->width, activeTexture->height);
+        } else {
+            ImGui::TextDisabled("Pick a texture in the panel");
+        }
+        ImGui::EndGroup();
+    }
+    if (ImGui::Button("Import textures...", ImVec2(fullWidth, 0.0f))) {
+        importTexturesWithDialog();
+    }
+
+    ImGui::Spacing();
+    drawSectionHeader("MAP");
+    if (ImGui::BeginTable("##map_stats", 2, ImGuiTableFlags_SizingStretchProp)) {
+        auto statRow = [](const char* label, const std::string& value) {
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", label);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(value.c_str());
+        };
+        statRow("Format", map_.sourceFormat);
+        statRow("Brushes", std::to_string(map_.brushes.size()));
+        statRow("Faces", [&]() {
+            size_t faces = 0;
+            for (const Brush& brush : map_.brushes) {
+                faces += brush.faces.size();
+            }
+            return std::to_string(faces);
+        }());
+        statRow("Entities", std::to_string(map_.entities.size()));
+        statRow("Textures", std::to_string(textureCount()));
+        ImGui::EndTable();
+    }
+    size_t invalidBrushes = 0;
+    for (const Brush& brush : map_.brushes) {
+        if (!brush.valid) {
+            ++invalidBrushes;
+        }
+    }
+    if (invalidBrushes > 0) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kWarningU32));
+        ImGui::TextWrapped("%zu brush(es) have invalid or incomplete geometry.",
+                           invalidBrushes);
+        ImGui::PopStyleColor();
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Open textures folder", ImVec2(fullWidth, 0.0f))) {
+        showInExplorer(textures_.textureFolder());
+    }
+    if (!map_.filePath.empty()) {
+        const std::string path = pathToUtf8(map_.filePath);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(path.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", path.c_str());
+        }
+    }
+
+    const ImVec2 windowPos = ImGui::GetWindowPos();
+    const ImVec2 windowSize = ImGui::GetWindowSize();
+    ImGui::GetWindowDrawList()->AddLine(
+        ImVec2(windowPos.x + windowSize.x - 1.0f, windowPos.y),
+        ImVec2(windowPos.x + windowSize.x - 1.0f, windowPos.y + windowSize.y),
+        theme::borderU32, 1.0f);
+    ImGui::End();
+    ImGui::PopStyleColor();
+}
+
+void App::drawRightPanel(float x, float y, float width, float height) {
+    ImGui::SetNextWindowPos(ImVec2(x, y));
+    ImGui::SetNextWindowSize(ImVec2(width, height));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.098f, 0.114f, 0.133f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(10.0f), S(9.0f)));
+    ImGui::Begin("##right_panel", nullptr, kPanelFlags);
+
+    const float available = ImGui::GetContentRegionAvail().y;
+    float textureSectionHeight = std::max(S(260.0f), available * 0.52f);
+    textureSectionHeight =
+        std::min(textureSectionHeight, std::max(S(190.0f), available - S(190.0f)));
+    drawTextureBrowser(textureSectionHeight);
+
+    ImGui::Dummy(ImVec2(0.0f, S(2.0f)));
+    const float remaining = ImGui::GetContentRegionAvail().y;
+    drawPropertiesPanel(remaining);
+
+    const ImVec2 windowPos = ImGui::GetWindowPos();
+    const ImVec2 windowSize = ImGui::GetWindowSize();
+    ImGui::GetWindowDrawList()->AddLine(
+        ImVec2(windowPos.x, windowPos.y), ImVec2(windowPos.x, windowPos.y + windowSize.y),
+        theme::borderU32, 1.0f);
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
+int App::textureCount() const {
+    return static_cast<int>(textures_.textures().size());
+}
+
+void App::setStatus(const std::string& text, ToastKind kind) {
+    statusText_ = text;
+    statusKind_ = kind;
+}
+
+void App::showError(const std::string& title, const std::string& message) {
+    errorTitle_ = title;
+    errorMessage_ = message;
+    requestErrorPopup_ = true;
+    setStatus(title, ToastKind::Error);
+}
+
+void App::updateWindowStatusFromMap() {
+    if (map_.brushes.empty()) {
+        setStatus("Empty map. Drag a box in the Top view to get started.");
+    }
+}
+
+void App::createBoxFromFields() {
+    const Vec2 center = snapPoint(view2DCenter_);
+    const Vec3 minimum{center.x - brushWidth_ * 0.5f, center.y - brushDepth_ * 0.5f,
+                       brushBaseZ_};
+    const Vec3 maximum{minimum.x + brushWidth_, minimum.y + brushDepth_,
+                       minimum.z + brushHeight_};
+    createBox(minimum, maximum);
+}
+
+void App::createBox(const Vec3& minimum, const Vec3& maximum) {
+    const Vec3 size = maximum - minimum;
+    if (size.x < 0.1f || size.y < 0.1f || size.z < 0.1f) {
+        setStatus("Box dimensions are too small.", ToastKind::Error);
+        return;
+    }
+
+    const TextureAsset* activeTexture = textures_.findForFace(activeTextureName_);
+    if (activeTexture == nullptr) {
+        activeTexture = &textures_.bareTexture();
+    }
+    const std::string textureName =
+        activeTexture->bare ? kUnassignedTexture : activeTexture->name;
+
+    int entityId = map_.worldEntityId();
+    Brush brush = makeBoxBrush(minimum, maximum, entityId, textureName);
+    Brush& added = map_.addBrush(std::move(brush), entityId);
+
+    if (autoFitTextures_ || (activeTexture != nullptr && activeTexture->bare)) {
+        for (Face& face : added.faces) {
+            fitTextureToFace(face, activeTexture->width, activeTexture->height);
+        }
+    }
+
+    map_.modified = true;
+    selectBrush(added.id, -1);
+    setStatus("Created brush #" + std::to_string(added.id) + " with " +
+              (activeTexture->bare ? std::string("no texture") : activeTexture->name) + ".",
+              ToastKind::Success);
+    hoveredBrush2D_ = 0;
+}
+
+void App::duplicateSelectedBrush() {
+    Brush* selected = map_.brushById(selectedBrushId_);
+    if (selected == nullptr) {
+        setStatus("Select a brush first.", ToastKind::Error);
+        return;
+    }
+    Brush* duplicate = map_.duplicateBrush(selected->id, Vec3{snap_, snap_, 0.0f});
+    if (duplicate == nullptr) {
+        return;
+    }
+    map_.modified = true;
+    selectBrush(duplicate->id, -1);
+    setStatus("Duplicated brush #" + std::to_string(duplicate->id) + ".", ToastKind::Success);
+}
+
+void App::deleteSelectedBrush() {
+    if (selectedBrushId_ == 0) {
+        setStatus("Select a brush first.", ToastKind::Error);
+        return;
+    }
+    const int removedId = selectedBrushId_;
+    map_.removeBrush(removedId);
+    clearSelection();
+    map_.modified = true;
+    setStatus("Deleted brush #" + std::to_string(removedId) + ".");
+}
+
+void App::applyActiveTexture(bool allFaces) {
+    Brush* brush = map_.brushById(selectedBrushId_);
+    if (brush == nullptr) {
+        setStatus("Select a brush or face first.", ToastKind::Error);
+        return;
+    }
+    const TextureAsset* activeTexture = textures_.findForFace(activeTextureName_);
+    if (activeTexture == nullptr) {
+        activeTexture = &textures_.bareTexture();
+    }
+    const std::string textureName =
+        activeTexture->bare ? kUnassignedTexture : activeTexture->name;
+
+    int applied = 0;
+    if (!allFaces && selectedFace_ >= 0 &&
+        selectedFace_ < static_cast<int>(brush->faces.size())) {
+        Face& face = brush->faces[selectedFace_];
+        face.texture = textureName;
+        if (autoFitTextures_ || activeTexture->bare) {
+            fitTextureToFace(face, activeTexture->width, activeTexture->height);
+        }
+        ++applied;
+    } else {
+        for (Face& face : brush->faces) {
+            face.texture = textureName;
+            if (autoFitTextures_ || activeTexture->bare) {
+                fitTextureToFace(face, activeTexture->width, activeTexture->height);
+            }
+            ++applied;
+        }
+        if (!allFaces && selectedFace_ < 0) {
+            // The button semantics are "current scope": whole brush when no
+            // face is selected.
+            allFaces = true;
+        }
+    }
+
+    if (applied == 0) {
+        setStatus("No face to apply the texture to.", ToastKind::Error);
+        return;
+    }
+    map_.modified = true;
+    setStatus("Applied " +
+                  (activeTexture->bare ? std::string("bare texture")
+                                       : activeTexture->name) +
+                  " to " + std::to_string(applied) +
+                  (applied == 1 ? " face." : " faces."),
+              ToastKind::Success);
+}
+
+void App::setSelectionBare(bool allFaces) {
+    Brush* brush = map_.brushById(selectedBrushId_);
+    if (brush == nullptr) {
+        return;
+    }
+    int applied = 0;
+    if (!allFaces && selectedFace_ >= 0 &&
+        selectedFace_ < static_cast<int>(brush->faces.size())) {
+        brush->faces[selectedFace_].texture = kUnassignedTexture;
+        ++applied;
+    } else {
+        for (Face& face : brush->faces) {
+            face.texture = kUnassignedTexture;
+            ++applied;
+        }
+    }
+    if (applied > 0) {
+        map_.modified = true;
+        setStatus("Removed texture from " + std::to_string(applied) + " face(s).");
+    }
+}
+
+void App::fitSelectedFaces(bool allFaces) {
+    Brush* brush = map_.brushById(selectedBrushId_);
+    if (brush == nullptr) {
+        return;
+    }
+    int fitted = 0;
+    auto fitFace = [&](Face& face) {
+        const TextureAsset& texture = textures_.resolve(face.texture);
+        fitTextureToFace(face, texture.width, texture.height);
+        ++fitted;
+    };
+    if (!allFaces && selectedFace_ >= 0 &&
+        selectedFace_ < static_cast<int>(brush->faces.size())) {
+        fitFace(brush->faces[selectedFace_]);
+    } else {
+        for (Face& face : brush->faces) {
+            fitFace(face);
+        }
+    }
+    if (fitted > 0) {
+        map_.modified = true;
+        setStatus("Texture alignment fitted on " + std::to_string(fitted) + " face(s).");
+    }
+}
+
+void App::setActiveTexture(const std::string& name) {
+    activeTextureName_ = name;
+    const TextureAsset* texture = textures_.findForFace(activeTextureName_);
+    if (texture != nullptr) {
+        setStatus("Active texture: " +
+                  (texture->bare ? std::string("Bare") : texture->name));
+    }
+}
+
+void App::selectBrush(int brushId, int faceIndex) {
+    selectedBrushId_ = brushId;
+    selectedFace_ = faceIndex;
+    validateSelectedFace();
+}
+
+void App::clearSelection() {
+    selectedBrushId_ = 0;
+    selectedFace_ = -1;
+}
+
+void App::validateSelectedFace() {
+    Brush* brush = map_.brushById(selectedBrushId_);
+    if (brush == nullptr) {
+        selectedBrushId_ = 0;
+        selectedFace_ = -1;
+        return;
+    }
+    if (selectedFace_ < -1 || selectedFace_ >= static_cast<int>(brush->faces.size())) {
+        selectedFace_ = -1;
+    }
+}
+
+void App::requestAction(PendingAction action) {
+    if (action == PendingAction::None || wantsQuit_) {
+        return;
+    }
+    if (map_.modified) {
+        pendingAction_ = action;
+        requestUnsavedPopup_ = true;
+        return;
+    }
+    executeAction(action);
+}
+
+void App::executeAction(PendingAction action) {
+    switch (action) {
+    case PendingAction::NewMap:
+        newMap();
+        break;
+    case PendingAction::OpenMap:
+        openMapWithDialog();
+        break;
+    case PendingAction::Quit:
+        wantsQuit_ = true;
+        break;
+    case PendingAction::None:
+        break;
+    }
+}
+
+void App::newMap() {
+    map_.newDocument();
+    clearSelection();
+    hoveredBrushId_ = 0;
+    hoveredFace_ = -1;
+    hoveredBrush2D_ = 0;
+    boxDragActive_ = false;
+    moveActive_ = false;
+    selectedFace_ = -1;
+    frameAll(true);
+    setStatus("New map created. Drag a box in the Top view to begin.");
+}
+
+void App::openMapWithDialog() {
+    const auto path = showOpenMapDialog(windowHandle_);
+    if (!path.has_value()) {
+        return;
+    }
+    openMapPath(*path);
+}
+
+bool App::openMapPath(const std::filesystem::path& path) {
+    MapParseResult result = loadMapFile(path);
+    if (!result.ok) {
+        showError("Could not open map", pathToUtf8(path) + "\n\n" + result.error);
+        return false;
+    }
+
+    map_ = std::move(result.document);
+    clearSelection();
+    hoveredBrushId_ = 0;
+    hoveredFace_ = -1;
+    hoveredBrush2D_ = 0;
+    boxDragActive_ = false;
+    moveActive_ = false;
+    frameAll(true);
+
+    std::set<std::string> missingTextures;
+    size_t invalidBrushes = 0;
+    for (const Brush& brush : map_.brushes) {
+        if (!brush.valid) {
+            ++invalidBrushes;
+        }
+        for (const Face& face : brush.faces) {
+            if (textures_.findForFace(face.texture) == nullptr) {
+                missingTextures.insert(face.texture);
+            }
+        }
+    }
+
+    std::string message = "Opened " + map_.displayName() + "  -  " +
+                          std::to_string(map_.brushes.size()) + " brushes";
+    if (!missingTextures.empty()) {
+        message += ", " + std::to_string(missingTextures.size()) +
+                   " missing texture name(s)";
+    }
+    if (invalidBrushes > 0) {
+        message += ", " + std::to_string(invalidBrushes) + " invalid brush(es)";
+    }
+    message += ".";
+    setStatus(message, missingTextures.empty() ? ToastKind::Success : ToastKind::Info);
+
+    // Importing a PNG with the same stem as the map texture resolves the
+    // missing material automatically.
+    return true;
+}
+
+bool App::saveDocument() {
+    if (map_.filePath.empty()) {
+        return saveDocumentAs();
+    }
+    std::string error;
+    if (!saveMapFile(map_, map_.filePath, error)) {
+        lastSaveError_ = error;
+        showError("Could not save map", error);
+        return false;
+    }
+    map_.modified = false;
+    lastSaveError_.clear();
+    setStatus("Saved " + map_.displayName() + ".", ToastKind::Success);
+    return true;
+}
+
+bool App::saveDocumentAs() {
+    const auto path = showSaveMapDialog(windowHandle_, map_.filePath);
+    if (!path.has_value()) {
+        lastSaveError_ = "Save cancelled.";
+        return false;
+    }
+    std::string error;
+    if (!saveMapFile(map_, *path, error)) {
+        lastSaveError_ = error;
+        showError("Could not save map", error);
+        return false;
+    }
+    map_.filePath = *path;
+    map_.modified = false;
+    lastSaveError_.clear();
+    setStatus("Saved " + map_.displayName() + ".", ToastKind::Success);
+    return true;
+}
+
+void App::importTexturesWithDialog() {
+    const auto files = showOpenImageDialog(windowHandle_);
+    if (files.empty()) {
+        return;
+    }
+    importTexturePaths(files);
+}
+
+void App::importTexturePaths(const std::vector<std::filesystem::path>& files) {
+    std::set<std::string> before;
+    for (const TextureAsset& texture : textures_.textures()) {
+        before.insert(texture.key);
+    }
+
+    std::vector<std::string> messages;
+    const int imported = textures_.importFiles(files, messages);
+
+    std::string newestTexture;
+    for (const TextureAsset& texture : textures_.textures()) {
+        if (before.find(texture.key) == before.end()) {
+            if (newestTexture.empty() || lowerCopy(texture.name) > lowerCopy(newestTexture)) {
+                newestTexture = texture.name;
+            }
+        }
+    }
+    if (!newestTexture.empty()) {
+        activeTextureName_ = newestTexture;
+    }
+
+    if (imported > 0) {
+        std::string message = "Imported " + std::to_string(imported) +
+                              (imported == 1 ? " texture. " : " textures. ") +
+                              "Double-click a texture tile or press Apply to paint faces.";
+        if (!messages.empty()) {
+            message += " " + std::to_string(messages.size()) + " file(s) skipped.";
+        }
+        setStatus(message, ToastKind::Success);
+    } else if (!messages.empty()) {
+        showError("Texture import", joinMessages(messages));
+    }
+}
+
+void App::processDroppedFiles() {
+    if (pendingDroppedFiles_.empty()) {
+        return;
+    }
+    std::vector<std::filesystem::path> files = std::move(pendingDroppedFiles_);
+    pendingDroppedFiles_.clear();
+
+    std::vector<std::filesystem::path> images;
+    int ignored = 0;
+    for (const std::filesystem::path& path : files) {
+        if (TextureLibrary::isSupportedImage(path)) {
+            images.push_back(path);
+        } else {
+            ++ignored;
+        }
+    }
+    if (!images.empty()) {
+        importTexturePaths(images);
+        if (ignored > 0) {
+            setStatus(statusText_ + " " + std::to_string(ignored) + " non-image file(s) ignored.");
+        }
+    } else {
+        setStatus("Drop PNG, JPG, TGA, BMP, GIF, PSD or HDR image files to import textures.",
+                  ToastKind::Error);
+    }
+}
+
+namespace {
+
+constexpr ImU32 kStatusInfoU32 = IM_COL32(255, 154, 59, 255);
+constexpr ImU32 kStatusErrorU32 = IM_COL32(255, 107, 92, 255);
+constexpr ImU32 kStatusSuccessU32 = IM_COL32(125, 209, 139, 255);
+
+bool pointInRect(const ViewportRect& rect, const ImVec2& point) {
+    return point.x >= rect.x && point.y >= rect.y && point.x < rect.x + rect.width &&
+           point.y < rect.y + rect.height;
+}
+
+std::string faceSummary(const Face& face) {
+    return faceNormalLabel(face) + "  /  " + displayTextureName(face.texture);
+}
+
+std::string compactNumber(float value) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.0f", static_cast<double>(value));
+    return buffer;
+}
+
+float gridStepForZoom(float zoom, float snap) {
+    float step = std::max(snap, 1.0f);
+    int guard = 0;
+    while (step * zoom < 7.0f && guard++ < 32) {
+        step *= 2.0f;
+    }
+    guard = 0;
+    while (step * zoom > 34.0f && step > 1.0f && guard++ < 32) {
+        step *= 0.5f;
+    }
+    return step;
+}
+
+void drawFootprint(ImDrawList* drawList, const std::vector<ImVec2>& points, ImU32 fill,
+                   ImU32 border, float thickness) {
+    if (points.size() < 3) {
+        return;
+    }
+    drawList->AddConvexPolyFilled(points.data(), static_cast<int>(points.size()), fill);
+    drawList->AddPolyline(points.data(), static_cast<int>(points.size()), border,
+                          ImDrawFlags_Closed, thickness);
+}
+
+void drawPaneBorder(ImDrawList* drawList, const ViewportRect& rect, bool hovered) {
+    drawList->AddRect(ImVec2(rect.x, rect.y),
+                      ImVec2(rect.x + rect.width, rect.y + rect.height),
+                      hovered ? IM_COL32(94, 106, 122, 255) : theme::borderU32, 0.0f, 0, 1.0f);
+}
+
+} // namespace
+
+void App::drawViewport(float x, float y, float width, float height) {
+    if (width < 4.0f || height < 4.0f) {
+        return;
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(x, y));
+    ImGui::SetNextWindowSize(ImVec2(width, height));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::Begin("##viewport", nullptr, kViewportFlags);
+
+    ImGuiIO& io = ImGui::GetIO();
+    const float splitterHeight = S(7.0f);
+    const float usable = std::max(1.0f, height - splitterHeight);
+    const float minimumPane = std::min(S(110.0f), usable * 0.5f);
+    float twoDHeight = usable * clampf(viewportSplit_, 0.15f, 0.85f);
+    twoDHeight = clampf(twoDHeight, minimumPane,
+                        std::max(minimumPane, usable - minimumPane));
+
+    rect2D_ = {x, y, width, twoDHeight};
+    ImGui::SetCursorScreenPos(ImVec2(x, y));
+    ImGui::InvisibleButton("##view2d", ImVec2(width, twoDHeight),
+                           ImGuiButtonFlags_MouseButtonLeft |
+                               ImGuiButtonFlags_MouseButtonRight |
+                               ImGuiButtonFlags_MouseButtonMiddle);
+    const bool hovered2D = ImGui::IsItemHovered();
+    interact2D(rect2D_, hovered2D);
+
+    ImGui::SetCursorScreenPos(ImVec2(x, y + twoDHeight));
+    ImGui::InvisibleButton("##viewport_splitter", ImVec2(width, splitterHeight),
+                           ImGuiButtonFlags_MouseButtonLeft);
+    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+    }
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        const float ratio = (io.MousePos.y - y) / std::max(height, 1.0f);
+        viewportSplit_ = clampf(ratio, 0.15f, 0.85f);
+    }
+
+    ImGui::GetWindowDrawList()->AddRectFilled(
+        ImVec2(x, y + twoDHeight), ImVec2(x + width, y + twoDHeight + splitterHeight),
+        IM_COL32(20, 24, 30, 255));
+    ImGui::GetWindowDrawList()->AddLine(
+        ImVec2(x, y + twoDHeight + splitterHeight * 0.5f),
+        ImVec2(x + width, y + twoDHeight + splitterHeight * 0.5f),
+        IM_COL32(56, 65, 78, 255), 1.0f);
+
+    rect3D_ = {x, y + twoDHeight + splitterHeight, width,
+               std::max(1.0f, height - twoDHeight - splitterHeight)};
+    ImGui::SetCursorScreenPos(ImVec2(rect3D_.x, rect3D_.y));
+    ImGui::InvisibleButton("##view3d", ImVec2(rect3D_.width, rect3D_.height),
+                           ImGuiButtonFlags_MouseButtonLeft |
+                               ImGuiButtonFlags_MouseButtonRight |
+                               ImGuiButtonFlags_MouseButtonMiddle);
+    const bool hovered3D = ImGui::IsItemHovered();
+    interact3D(rect3D_, hovered3D);
+
+    draw2D(rect2D_, hovered2D);
+    draw3DOverlay(rect3D_, hovered3D);
+
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
+ImVec2 App::worldTo2D(const Vec2& point, const ViewportRect& rect) const {
+    const float zoom = std::max(view2DZoom_, 1e-4f);
+    return ImVec2(rect.x + rect.width * 0.5f + (point.x - view2DCenter_.x) * zoom,
+                  rect.y + rect.height * 0.5f - (point.y - view2DCenter_.y) * zoom);
+}
+
+Vec2 App::screenTo2D(const ImVec2& screen, const ViewportRect& rect) const {
+    const float zoom = std::max(view2DZoom_, 1e-4f);
+    return Vec2(view2DCenter_.x + (screen.x - (rect.x + rect.width * 0.5f)) / zoom,
+                view2DCenter_.y - (screen.y - (rect.y + rect.height * 0.5f)) / zoom);
+}
+
+Vec2 App::snapPoint(const Vec2& point) const {
+    const float step = std::max(snap_, 0.01f);
+    return Vec2(std::round(point.x / step) * step, std::round(point.y / step) * step);
+}
+
+void App::interact2D(const ViewportRect& rect, bool hovered) {
+    ImGuiIO& io = ImGui::GetIO();
+    cursorIn2D_ = hovered;
+    cursorWorld2D_ = screenTo2D(io.MousePos, rect);
+    const bool contentHovered = hovered && io.MousePos.y > rect.y + S(24.0f);
+
+    if (hovered && io.MouseWheel != 0.0f) {
+        const Vec2 before = screenTo2D(io.MousePos, rect);
+        view2DZoom_ =
+            clampf(view2DZoom_ * std::pow(1.18f, io.MouseWheel), 0.015f, 12.0f);
+        const Vec2 after = screenTo2D(io.MousePos, rect);
+        view2DCenter_ += before - after;
+    }
+
+    const bool altLeftDown = io.KeyAlt && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) ||
+                    ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                    (io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left)))) {
+        panning2D_ = true;
+    }
+    if (panning2D_) {
+        const bool anyDown = ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
+                             ImGui::IsMouseDown(ImGuiMouseButton_Right) || altLeftDown;
+        if (anyDown) {
+            view2DCenter_.x -= io.MouseDelta.x / std::max(view2DZoom_, 1e-4f);
+            view2DCenter_.y += io.MouseDelta.y / std::max(view2DZoom_, 1e-4f);
+        } else {
+            panning2D_ = false;
+        }
+    }
+
+    if (moveActive_ && map_.brushById(moveOriginal_.id) == nullptr) {
+        moveActive_ = false;
+    }
+
+    if (contentHovered && !panning2D_ && !io.KeyAlt &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        if (tool_ == Tool::Box) {
+            boxDragActive_ = true;
+            boxDragStart_ = snapPoint(cursorWorld2D_);
+            boxDragCurrent_ = boxDragStart_;
+        } else {
+            const int hit = pickBrush2D(cursorWorld2D_);
+            if (hit != 0) {
+                if (hit != selectedBrushId_) {
+                    selectBrush(hit, -1);
+                }
+                if (Brush* brush = map_.brushById(hit)) {
+                    moveActive_ = true;
+                    moveOriginal_ = *brush;
+                    moveStartSnapped_ = snapPoint(cursorWorld2D_);
+                    moveDelta_ = Vec2(0.0f, 0.0f);
+                }
+            } else {
+                clearSelection();
+            }
+        }
+    }
+
+    if (boxDragActive_) {
+        boxDragCurrent_ = snapPoint(cursorWorld2D_);
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            boxDragActive_ = false;
+            const Vec2 minimum(std::min(boxDragStart_.x, boxDragCurrent_.x),
+                               std::min(boxDragStart_.y, boxDragCurrent_.y));
+            const Vec2 maximum(std::max(boxDragStart_.x, boxDragCurrent_.x),
+                               std::max(boxDragStart_.y, boxDragCurrent_.y));
+            if (maximum.x - minimum.x >= 1.0f && maximum.y - minimum.y >= 1.0f) {
+                createBox(Vec3{minimum.x, minimum.y, brushBaseZ_},
+                          Vec3{maximum.x, maximum.y, brushBaseZ_ + brushHeight_});
+            }
+        }
+    }
+
+    if (moveActive_) {
+        const Vec2 target = snapPoint(cursorWorld2D_);
+        const Vec2 delta(target.x - moveStartSnapped_.x, target.y - moveStartSnapped_.y);
+        if (std::fabs(delta.x - moveDelta_.x) > 0.001f ||
+            std::fabs(delta.y - moveDelta_.y) > 0.001f) {
+            moveDelta_ = delta;
+            if (Brush* brush = map_.brushById(moveOriginal_.id)) {
+                *brush = moveOriginal_;
+                translateBrush(*brush, Vec3{delta.x, delta.y, 0.0f});
+            }
+        }
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            const bool moved =
+                std::fabs(moveDelta_.x) > 0.001f || std::fabs(moveDelta_.y) > 0.001f;
+            moveActive_ = false;
+            if (moved) {
+                map_.modified = true;
+                setStatus("Moved brush #" + std::to_string(moveOriginal_.id) + " by " +
+                              compactNumber(moveDelta_.x) + ", " +
+                              compactNumber(moveDelta_.y) + " units.",
+                          ToastKind::Success);
+            }
+            moveDelta_ = Vec2(0.0f, 0.0f);
+        }
+    }
+
+    hoveredBrush2D_ = 0;
+    if (contentHovered && !panning2D_ && !boxDragActive_ && !moveActive_) {
+        hoveredBrush2D_ = pickBrush2D(cursorWorld2D_);
+    }
+
+    if (panning2D_) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+    } else if (moveActive_) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    } else if (contentHovered && tool_ == Tool::Box) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    }
+}
+
+void App::draw2D(const ViewportRect& rect, bool hovered) {
+    if (rect.width < 2.0f || rect.height < 2.0f) {
+        return;
+    }
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImVec2 paneMin(rect.x, rect.y);
+    const ImVec2 paneMax(rect.x + rect.width, rect.y + rect.height);
+    drawList->AddRectFilledMultiColor(paneMin, paneMax, IM_COL32(27, 33, 41, 255),
+                                      IM_COL32(24, 29, 37, 255), IM_COL32(15, 18, 24, 255),
+                                      IM_COL32(17, 21, 27, 255));
+
+    drawList->PushClipRect(paneMin, paneMax, true);
+
+    const float zoom = std::max(view2DZoom_, 1e-4f);
+    const float step = gridStepForZoom(zoom, snap_);
+    const Vec2 topLeft = screenTo2D(ImVec2(rect.x, rect.y), rect);
+    const Vec2 bottomRight = screenTo2D(ImVec2(rect.x + rect.width, rect.y + rect.height), rect);
+    const float minWorldX = std::min(topLeft.x, bottomRight.x);
+    const float maxWorldX = std::max(topLeft.x, bottomRight.x);
+    const float minWorldY = std::min(topLeft.y, bottomRight.y);
+    const float maxWorldY = std::max(topLeft.y, bottomRight.y);
+
+    const long startX = static_cast<long>(std::floor(minWorldX / step));
+    const long endX = static_cast<long>(std::ceil(maxWorldX / step));
+    if (endX - startX < 4096) {
+        for (long i = startX; i <= endX; ++i) {
+            const float x = static_cast<float>(i) * step;
+            const float sx = worldTo2D(Vec2(x, 0.0f), rect).x;
+            const bool major = (i % 8) == 0;
+            drawList->AddLine(ImVec2(sx, paneMin.y), ImVec2(sx, paneMax.y),
+                              major ? IM_COL32(111, 125, 143, 58)
+                                    : IM_COL32(97, 110, 126, 24),
+                              1.0f);
+        }
+    }
+    const long startY = static_cast<long>(std::floor(minWorldY / step));
+    const long endY = static_cast<long>(std::ceil(maxWorldY / step));
+    if (endY - startY < 4096) {
+        for (long i = startY; i <= endY; ++i) {
+            const float y = static_cast<float>(i) * step;
+            const float sy = worldTo2D(Vec2(0.0f, y), rect).y;
+            const bool major = (i % 8) == 0;
+            drawList->AddLine(ImVec2(paneMin.x, sy), ImVec2(paneMax.x, sy),
+                              major ? IM_COL32(111, 125, 143, 58)
+                                    : IM_COL32(97, 110, 126, 24),
+                              1.0f);
+        }
+    }
+
+    const ImVec2 origin = worldTo2D(Vec2(0.0f, 0.0f), rect);
+    if (origin.x >= paneMin.x && origin.x <= paneMax.x) {
+        drawList->AddLine(ImVec2(origin.x, paneMin.y), ImVec2(origin.x, paneMax.y),
+                          IM_COL32(214, 94, 78, 110), 1.0f);
+    }
+    if (origin.y >= paneMin.y && origin.y <= paneMax.y) {
+        drawList->AddLine(ImVec2(paneMin.x, origin.y), ImVec2(paneMax.x, origin.y),
+                          IM_COL32(100, 184, 112, 105), 1.0f);
+    }
+
+    for (const Brush& brush : map_.brushes) {
+        std::vector<Vec2> hull = brushFootprintHull(brush);
+        if (hull.size() < 3) {
+            continue;
+        }
+        std::vector<ImVec2> points;
+        points.reserve(hull.size());
+        for (const Vec2& point : hull) {
+            points.push_back(worldTo2D(point, rect));
+        }
+        const bool selected = brush.id == selectedBrushId_;
+        const bool hoveredBrush = brush.id == hoveredBrush2D_;
+        const ImU32 fill = selected ? IM_COL32(255, 154, 59, 42)
+                                    : (hoveredBrush ? IM_COL32(255, 190, 120, 28)
+                                                    : IM_COL32(133, 152, 176, 15));
+        const ImU32 border = selected
+                                 ? IM_COL32(255, 168, 78, 235)
+                                 : (hoveredBrush ? IM_COL32(244, 192, 134, 205)
+                                                 : IM_COL32(122, 140, 163, 150));
+        drawFootprint(drawList, points, fill, border, selected ? 1.8f : 1.0f);
+
+        if (selected) {
+            Vec2 centroid(0.0f, 0.0f);
+            for (const Vec2& point : hull) {
+                centroid += point;
+            }
+            centroid = centroid * (1.0f / static_cast<float>(hull.size()));
+            const ImVec2 labelPosition = worldTo2D(centroid, rect);
+            const std::string label = "#" + std::to_string(brush.id);
+            const ImVec2 textSize = ImGui::CalcTextSize(label.c_str());
+            const ImVec2 boxMin(labelPosition.x - textSize.x * 0.5f - S(4.0f),
+                                labelPosition.y - textSize.y * 0.5f - S(2.0f));
+            const ImVec2 boxMax(labelPosition.x + textSize.x * 0.5f + S(4.0f),
+                                labelPosition.y + textSize.y * 0.5f + S(2.0f));
+            drawList->AddRectFilled(boxMin, boxMax, IM_COL32(15, 18, 23, 190), S(2.0f));
+            drawList->AddText(ImVec2(boxMin.x + S(4.0f), boxMin.y + S(2.0f)),
+                              theme::accentU32, label.c_str());
+        }
+    }
+
+    if (const Brush* brush = map_.brushById(selectedBrushId_)) {
+        if (selectedFace_ >= 0 && selectedFace_ < static_cast<int>(brush->faces.size())) {
+            const Face& face = brush->faces[selectedFace_];
+            if (face.polygon.size() >= 3) {
+                std::vector<ImVec2> points;
+                points.reserve(face.polygon.size());
+                for (const Vec3& vertex : face.polygon) {
+                    points.push_back(worldTo2D(Vec2(vertex.x, vertex.y), rect));
+                }
+                drawList->AddConvexPolyFilled(points.data(),
+                                              static_cast<int>(points.size()),
+                                              IM_COL32(255, 154, 59, 46));
+                drawList->AddPolyline(points.data(), static_cast<int>(points.size()),
+                                      IM_COL32(255, 178, 92, 225), ImDrawFlags_Closed, 1.5f);
+            }
+        }
+    }
+
+    if (boxDragActive_) {
+        const ImVec2 start = worldTo2D(boxDragStart_, rect);
+        const ImVec2 current = worldTo2D(boxDragCurrent_, rect);
+        const ImVec2 boxMin(std::min(start.x, current.x), std::min(start.y, current.y));
+        const ImVec2 boxMax(std::max(start.x, current.x), std::max(start.y, current.y));
+        drawList->AddRectFilled(boxMin, boxMax, IM_COL32(255, 154, 59, 34));
+        drawList->AddRect(boxMin, boxMax, theme::accentU32, 0.0f, 0, 1.5f);
+        const std::string label =
+            compactNumber(std::fabs(boxDragCurrent_.x - boxDragStart_.x)) + " x " +
+            compactNumber(std::fabs(boxDragCurrent_.y - boxDragStart_.y));
+        drawList->AddText(ImVec2(boxMax.x + S(6.0f), boxMax.y + S(4.0f)),
+                          theme::accentU32, label.c_str());
+    }
+
+    if (hovered && !boxDragActive_ && !moveActive_ && !panning2D_) {
+        const Vec2 snapped = snapPoint(cursorWorld2D_);
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        drawList->AddLine(ImVec2(mouse.x - S(7.0f), mouse.y),
+                          ImVec2(mouse.x - S(2.0f), mouse.y), IM_COL32(205, 214, 226, 150));
+        drawList->AddLine(ImVec2(mouse.x + S(2.0f), mouse.y),
+                          ImVec2(mouse.x + S(7.0f), mouse.y), IM_COL32(205, 214, 226, 150));
+        drawList->AddLine(ImVec2(mouse.x, mouse.y - S(7.0f)),
+                          ImVec2(mouse.x, mouse.y - S(2.0f)), IM_COL32(205, 214, 226, 150));
+        drawList->AddLine(ImVec2(mouse.x, mouse.y + S(2.0f)),
+                          ImVec2(mouse.x, mouse.y + S(7.0f)), IM_COL32(205, 214, 226, 150));
+
+        const std::string coordinates = "X " + compactNumber(snapped.x) + "   Y " +
+                                        compactNumber(snapped.y);
+        const ImVec2 textSize = ImGui::CalcTextSize(coordinates.c_str());
+        ImVec2 textPosition(mouse.x + S(12.0f), mouse.y + S(10.0f));
+        textPosition.x = std::min(textPosition.x, paneMax.x - textSize.x - S(8.0f));
+        textPosition.y = std::min(textPosition.y, paneMax.y - textSize.y - S(8.0f));
+        drawList->AddRectFilled(
+            ImVec2(textPosition.x - S(4.0f), textPosition.y - S(2.0f)),
+            ImVec2(textPosition.x + textSize.x + S(4.0f),
+                   textPosition.y + textSize.y + S(2.0f)),
+            IM_COL32(13, 16, 20, 185), S(2.0f));
+        drawList->AddText(textPosition, theme::textMutedU32, coordinates.c_str());
+    }
+
+    drawList->PopClipRect();
+
+    const std::string info = "Snap " + compactNumber(snap_) + "   Grid " +
+                             compactNumber(step);
+    drawPaneBorder(drawList, rect, hovered);
+    drawPaneHeader(drawList, paneMin, ImVec2(paneMax.x, paneMin.y + S(24.0f)),
+                   "TOP VIEW", info.c_str(), true);
+}
+
+int App::pickBrush2D(const Vec2& worldPoint) const {
+    for (auto it = map_.brushes.rbegin(); it != map_.brushes.rend(); ++it) {
+        if (it->valid && isPointInsideBrushFootprint(*it, worldPoint)) {
+            return it->id;
+        }
+    }
+    return 0;
+}
+
+App::FaceHit App::pickFace(const ViewportRect& rect, const ImVec2& mouse) const {
+    FaceHit result;
+    if (rect.width < 2.0f || rect.height < 2.0f || !pointInRect(rect, mouse)) {
+        return result;
+    }
+    const Vec2 local(mouse.x - rect.x, mouse.y - rect.y);
+    const Ray ray =
+        camera_.rayThroughViewport(local, Vec2(rect.width, rect.height));
+    float closest = std::numeric_limits<float>::max();
+
+    for (const Brush& brush : map_.brushes) {
+        for (size_t faceIndex = 0; faceIndex < brush.faces.size(); ++faceIndex) {
+            const Face& face = brush.faces[faceIndex];
+            if (face.polygon.size() < 3) {
+                continue;
+            }
+            for (size_t triangle = 1; triangle + 1 < face.polygon.size(); ++triangle) {
+                float distance = 0.0f;
+                if (intersectRayTriangle(ray, face.polygon[0], face.polygon[triangle],
+                                         face.polygon[triangle + 1], distance) &&
+                    distance < closest) {
+                    closest = distance;
+                    result.hit = true;
+                    result.brushId = brush.id;
+                    result.faceIndex = static_cast<int>(faceIndex);
+                    result.distance = distance;
+                }
+            }
+        }
+    }
+    if (result.hit) {
+        result.position = ray.origin + ray.direction * result.distance;
+    }
+    return result;
+}
+
+void App::interact3D(const ViewportRect& rect, bool hovered) {
+    ImGuiIO& io = ImGui::GetIO();
+    cursorIn3D_ = hovered;
+    if (rect.width < 2.0f || rect.height < 2.0f) {
+        return;
+    }
+    const bool contentHovered = hovered && io.MousePos.y > rect.y + S(24.0f);
+
+    if (contentHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !looking3D_) {
+        const FaceHit hit = pickFace(rect, io.MousePos);
+        if (hit.hit) {
+            selectBrush(hit.brushId, hit.faceIndex);
+            if (const Brush* brush = map_.brushById(hit.brushId)) {
+                if (hit.faceIndex >= 0 &&
+                    hit.faceIndex < static_cast<int>(brush->faces.size())) {
+                    setStatus("Selected brush #" + std::to_string(hit.brushId) + ", face " +
+                                  faceSummary(brush->faces[hit.faceIndex]) + ".",
+                              ToastKind::Info);
+                }
+            }
+        } else {
+            clearSelection();
+        }
+    }
+
+    if (contentHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        looking3D_ = true;
+    }
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+        looking3D_ = false;
+    }
+
+    if (looking3D_) {
+        camera_.yaw -= io.MouseDelta.x * 0.13f;
+        camera_.pitch -= io.MouseDelta.y * 0.13f;
+        camera_.clampPitch();
+
+        Vec3 movement;
+        if (ImGui::IsKeyDown(ImGuiKey_W)) {
+            movement += camera_.forward();
+        }
+        if (ImGui::IsKeyDown(ImGuiKey_S)) {
+            movement -= camera_.forward();
+        }
+        if (ImGui::IsKeyDown(ImGuiKey_D)) {
+            movement += camera_.right();
+        }
+        if (ImGui::IsKeyDown(ImGuiKey_A)) {
+            movement -= camera_.right();
+        }
+        if (ImGui::IsKeyDown(ImGuiKey_E)) {
+            movement += Vec3{0.0f, 0.0f, 1.0f};
+        }
+        if (ImGui::IsKeyDown(ImGuiKey_Q)) {
+            movement -= Vec3{0.0f, 0.0f, 1.0f};
+        }
+        if (lengthSquared(movement) > 1e-6f) {
+            const float speed = flySpeed_ * (io.KeyShift ? 3.2f : 1.0f);
+            camera_.position += normalize(movement) * speed * io.DeltaTime;
+        }
+    }
+
+    if (contentHovered && io.MouseWheel != 0.0f && !looking3D_) {
+        camera_.position += camera_.forward() *
+                            (io.MouseWheel * std::max(flySpeed_ * 0.22f, 32.0f));
+    }
+
+    if (contentHovered && !looking3D_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        const FaceHit hit = pickFace(rect, io.MousePos);
+        hoveredBrushId_ = hit.hit ? hit.brushId : 0;
+        hoveredFace_ = hit.hit ? hit.faceIndex : -1;
+    } else if (!contentHovered) {
+        hoveredBrushId_ = 0;
+        hoveredFace_ = -1;
+    }
+}
+
+void App::draw3DOverlay(const ViewportRect& rect, bool hovered) {
+    if (rect.width < 2.0f || rect.height < 2.0f) {
+        return;
+    }
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const ImVec2 paneMin(rect.x, rect.y);
+    const ImVec2 paneMax(rect.x + rect.width, rect.y + rect.height);
+
+    drawList->PushClipRect(paneMin, paneMax, true);
+
+    if (map_.brushes.empty()) {
+        const char* title = "Your map is empty";
+        const char* hint = "Choose the Box tool (B) and drag in the Top view.";
+        ImFont* bold = theme::boldFont != nullptr ? theme::boldFont : ImGui::GetFont();
+        ImFont* regular = theme::regularFont != nullptr ? theme::regularFont : ImGui::GetFont();
+        const float titleSize = S(18.0f);
+        const float hintSize = S(13.0f);
+        const ImVec2 titleExtent = bold->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, title);
+        const ImVec2 hintExtent = regular->CalcTextSizeA(hintSize, FLT_MAX, 0.0f, hint);
+        const ImVec2 center((paneMin.x + paneMax.x) * 0.5f,
+                            (paneMin.y + paneMax.y) * 0.5f);
+        drawList->AddText(bold, titleSize,
+                          ImVec2(center.x - titleExtent.x * 0.5f,
+                                 center.y - titleExtent.y - S(5.0f)),
+                          theme::textU32, title);
+        drawList->AddText(regular, hintSize,
+                          ImVec2(center.x - hintExtent.x * 0.5f, center.y + S(5.0f)),
+                          theme::textMutedU32, hint);
+    }
+
+    if (looking3D_) {
+        const ImVec2 center((paneMin.x + paneMax.x) * 0.5f,
+                            (paneMin.y + paneMax.y) * 0.5f);
+        drawList->AddCircle(center, S(5.0f), IM_COL32(255, 190, 130, 210), 16, 1.2f);
+        drawList->AddCircleFilled(center, S(1.5f), theme::accentU32, 8);
+        drawList->AddLine(ImVec2(center.x - S(12.0f), center.y),
+                          ImVec2(center.x - S(7.0f), center.y),
+                          IM_COL32(255, 190, 130, 160));
+        drawList->AddLine(ImVec2(center.x + S(7.0f), center.y),
+                          ImVec2(center.x + S(12.0f), center.y),
+                          IM_COL32(255, 190, 130, 160));
+        drawList->AddLine(ImVec2(center.x, center.y - S(12.0f)),
+                          ImVec2(center.x, center.y - S(7.0f)),
+                          IM_COL32(255, 190, 130, 160));
+        drawList->AddLine(ImVec2(center.x, center.y + S(7.0f)),
+                          ImVec2(center.x, center.y + S(12.0f)),
+                          IM_COL32(255, 190, 130, 160));
+    }
+
+    if (hovered && !looking3D_ && hoveredBrushId_ != 0) {
+        if (const Brush* brush = map_.brushById(hoveredBrushId_)) {
+            std::string title = "Brush #" + std::to_string(brush->id);
+            std::string subtitle;
+            if (hoveredFace_ >= 0 && hoveredFace_ < static_cast<int>(brush->faces.size())) {
+                subtitle = faceSummary(brush->faces[hoveredFace_]);
+            }
+            ImFont* bold = theme::boldFont != nullptr ? theme::boldFont : ImGui::GetFont();
+            ImFont* regular = theme::regularFont != nullptr ? theme::regularFont
+                                                           : ImGui::GetFont();
+            const float titleSize = S(13.0f);
+            const float subtitleSize = S(12.0f);
+            const ImVec2 titleExtent =
+                bold->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, title.c_str());
+            const ImVec2 subtitleExtent =
+                regular->CalcTextSizeA(subtitleSize, FLT_MAX, 0.0f, subtitle.c_str());
+            const ImVec2 tooltipSize(std::max(titleExtent.x, subtitleExtent.x) + S(16.0f),
+                                     titleExtent.y + subtitleExtent.y +
+                                         (subtitle.empty() ? S(8.0f) : S(12.0f)));
+            ImVec2 position = clampTooltipPosition(
+                ImVec2(ImGui::GetIO().MousePos.x + S(14.0f),
+                       ImGui::GetIO().MousePos.y + S(16.0f)),
+                tooltipSize, paneMax);
+            drawList->AddRectFilled(position, ImVec2(position.x + tooltipSize.x,
+                                                     position.y + tooltipSize.y),
+                                    IM_COL32(16, 20, 25, 235), S(4.0f));
+            drawList->AddRect(position,
+                              ImVec2(position.x + tooltipSize.x,
+                                     position.y + tooltipSize.y),
+                              IM_COL32(80, 92, 108, 255), S(4.0f));
+            drawList->AddText(bold, titleSize,
+                              ImVec2(position.x + S(8.0f), position.y + S(4.0f)),
+                              theme::textU32, title.c_str());
+            if (!subtitle.empty()) {
+                drawList->AddText(
+                    regular, subtitleSize,
+                    ImVec2(position.x + S(8.0f), position.y + S(6.0f) + titleExtent.y),
+                    theme::textMutedU32, subtitle.c_str());
+            }
+        }
+    }
+
+    drawList->PopClipRect();
+
+    const char* info = hovered ? "LMB select   RMB look" : "RMB look   WASD fly";
+    drawPaneBorder(drawList, rect, hovered);
+    drawPaneHeader(drawList, paneMin, ImVec2(paneMax.x, paneMin.y + S(24.0f)),
+                   "3D VIEW", info, true);
+}
+
+AABB App::mapBounds() const {
+    AABB bounds;
+    for (const Brush& brush : map_.brushes) {
+        if (!brush.bounds.valid()) {
+            continue;
+        }
+        bounds.expand(brush.bounds.minimum);
+        bounds.expand(brush.bounds.maximum);
+    }
+    return bounds;
+}
+
+AABB App::selectionBounds() const {
+    if (const Brush* brush = map_.brushById(selectedBrushId_)) {
+        return brush->bounds;
+    }
+    return mapBounds();
+}
+
+void App::fitTopView(const AABB& bounds) {
+    if (!bounds.valid()) {
+        return;
+    }
+    view2DCenter_ = Vec2(bounds.center().x, bounds.center().y);
+    const float worldWidth = std::max(bounds.size().x, 32.0f);
+    const float worldDepth = std::max(bounds.size().y, 32.0f);
+    const float paneWidth = rect2D_.width > 2.0f ? rect2D_.width : 900.0f;
+    const float paneHeight = rect2D_.height > 2.0f ? rect2D_.height : 540.0f;
+    const float contentWidth = std::max(S(80.0f), paneWidth - S(20.0f));
+    const float contentHeight = std::max(S(60.0f), paneHeight - S(32.0f));
+    view2DZoom_ =
+        std::min(contentWidth / worldWidth, contentHeight / worldDepth) * 0.94f;
+    view2DZoom_ = clampf(view2DZoom_, 0.015f, 12.0f);
+}
+
+void App::frameAll(bool resetOrientation) {
+    AABB bounds = mapBounds();
+    if (!bounds.valid()) {
+        bounds.expand(Vec3{-256.0f, -256.0f, 0.0f});
+        bounds.expand(Vec3{256.0f, 256.0f, 128.0f});
+    }
+    const float aspect = rect3D_.height > 2.0f
+                             ? rect3D_.width / std::max(rect3D_.height, 1.0f)
+                             : 1.0f;
+    if (resetOrientation) {
+        camera_.resetAt(bounds, aspect);
+    } else {
+        camera_.frame(bounds, aspect);
+    }
+    fitTopView(bounds);
+}
+
+void App::frameSelection() {
+    AABB bounds = selectionBounds();
+    if (!bounds.valid()) {
+        frameAll(false);
+        return;
+    }
+    const float aspect = rect3D_.height > 2.0f
+                             ? rect3D_.width / std::max(rect3D_.height, 1.0f)
+                             : 1.0f;
+    camera_.frame(bounds, aspect);
+    fitTopView(bounds);
+}
+
+void App::drawTextureBrowser(float height) {
+    const float startY = ImGui::GetCursorScreenPos().y;
+    drawSectionHeader("TEXTURES");
+
+    const float importWidth = S(64.0f);
+    const float searchWidth =
+        std::max(S(80.0f), ImGui::GetContentRegionAvail().x - importWidth - S(6.0f));
+    ImGui::SetNextItemWidth(searchWidth);
+    ImGui::InputTextWithHint("##texture_search", "Search PNG textures...", textureSearch_,
+                             IM_ARRAYSIZE(textureSearch_));
+    ImGui::SameLine();
+    if (ImGui::Button("Import", ImVec2(importWidth, 0.0f))) {
+        importTexturesWithDialog();
+    }
+    tooltipText("Import PNG/JPG/TGA/BMP/GIF/PSD/HDR (Ctrl+I) or drop images on the window.");
+
+    const float used = ImGui::GetCursorScreenPos().y - startY;
+    const float gridHeight = std::max(S(70.0f), height - used - S(2.0f));
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(2.0f), S(2.0f)));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.070f, 0.082f, 0.098f, 1.0f));
+    ImGui::BeginChild("##texture_grid", ImVec2(0.0f, gridHeight), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_None);
+
+    std::vector<const TextureAsset*> entries;
+    entries.push_back(&textures_.bareTexture());
+    for (const TextureAsset& texture : textures_.textures()) {
+        if (textureSearch_[0] == '\0' || containsNoCase(texture.name, textureSearch_) ||
+            containsNoCase(texture.key, textureSearch_)) {
+            entries.push_back(&texture);
+        }
+    }
+
+    const TextureAsset* activeTexture = textures_.findForFace(activeTextureName_);
+    if (activeTexture == nullptr) {
+        activeTexture = &textures_.bareTexture();
+    }
+
+    if (entries.empty()) {
+        wrappedMuted("No textures match the search.");
+    } else {
+        const float spacing = S(6.0f);
+        const float availableWidth = std::max(S(40.0f), ImGui::GetContentRegionAvail().x);
+        const float minTile = S(66.0f);
+        const int columns = std::max(
+            1, static_cast<int>((availableWidth + spacing) / (minTile + spacing)));
+        const float tileWidth =
+            (availableWidth - spacing * static_cast<float>(columns - 1)) /
+            static_cast<float>(columns);
+        const float thumbnailHeight = std::max(S(30.0f), tileWidth - S(4.0f));
+        const float labelHeight = S(21.0f);
+        const float tileHeight = thumbnailHeight + labelHeight;
+
+        for (size_t index = 0; index < entries.size(); ++index) {
+            const TextureAsset& texture = *entries[index];
+            const int column = static_cast<int>(index % static_cast<size_t>(columns));
+            const int row = static_cast<int>(index / static_cast<size_t>(columns));
+            ImGui::SetCursorPos(
+                ImVec2(static_cast<float>(column) * (tileWidth + spacing),
+                       static_cast<float>(row) * (tileHeight + spacing)));
+            const ImVec2 tilePosition = ImGui::GetCursorScreenPos();
+
+            ImGui::PushID(static_cast<int>(index));
+            const bool pressed =
+                ImGui::InvisibleButton("##texture_tile", ImVec2(tileWidth, tileHeight));
+            const bool tileHovered = ImGui::IsItemHovered();
+            ImGui::PopID();
+
+            if (pressed) {
+                setActiveTexture(texture.bare ? kUnassignedTexture : texture.name);
+            }
+            if (tileHovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                setActiveTexture(texture.bare ? kUnassignedTexture : texture.name);
+                applyActiveTexture(selectedFace_ < 0);
+            }
+
+            const bool isActive = activeTexture == &texture;
+            ImDrawList* drawList = ImGui::GetWindowDrawList();
+            if (tileHovered && !isActive) {
+                drawList->AddRectFilled(tilePosition,
+                                        ImVec2(tilePosition.x + tileWidth,
+                                               tilePosition.y + tileHeight),
+                                        IM_COL32(255, 255, 255, 10), S(3.0f));
+            }
+            const ImVec2 imageMin(tilePosition.x + S(2.0f), tilePosition.y + S(2.0f));
+            const ImVec2 imageMax(tilePosition.x + tileWidth - S(2.0f),
+                                  tilePosition.y + thumbnailHeight);
+            drawTexturePreview(drawList, texture, imageMin, imageMax, S(2.0f));
+            drawList->AddRect(imageMin, imageMax, IM_COL32(66, 76, 90, 210), S(2.0f));
+
+            if (isActive) {
+                drawList->AddRect(tilePosition,
+                                  ImVec2(tilePosition.x + tileWidth,
+                                         tilePosition.y + tileHeight),
+                                  theme::accentU32, S(3.0f), 0, S(2.0f));
+            }
+
+            ImFont* labelFont = isActive && theme::boldFont != nullptr ? theme::boldFont
+                                                                      : ImGui::GetFont();
+            const float labelSize = ImGui::GetFontSize() * 0.82f;
+            const std::string label = texture.bare ? std::string("Bare") : texture.name;
+            drawList->PushClipRect(
+                ImVec2(tilePosition.x, imageMax.y),
+                ImVec2(tilePosition.x + tileWidth, tilePosition.y + tileHeight), true);
+            drawList->AddText(labelFont, labelSize,
+                              ImVec2(tilePosition.x + S(3.0f), imageMax.y + S(2.0f)),
+                              isActive ? theme::accentU32 : theme::textU32, label.c_str());
+            drawList->PopClipRect();
+
+            if (tileHovered) {
+                ImGui::BeginTooltip();
+                ImGui::TextUnformatted(
+                    texture.bare ? "Bare / untextured" : texture.name.c_str());
+                if (!texture.bare) {
+                    ImGui::TextDisabled("%d x %d px", texture.width, texture.height);
+                }
+                if (!texture.builtin) {
+                    const std::string path = pathToUtf8(texture.sourcePath);
+                    ImGui::PushTextWrapPos(S(260.0f));
+                    ImGui::TextDisabled("%s", path.c_str());
+                    ImGui::PopTextWrapPos();
+                }
+                ImGui::Separator();
+                ImGui::TextDisabled("Click to make active, double-click to apply.");
+                ImGui::EndTooltip();
+            }
+        }
+
+        const int usedRows =
+            static_cast<int>((entries.size() + static_cast<size_t>(columns) - 1) /
+                             static_cast<size_t>(columns));
+        ImGui::SetCursorPos(
+            ImVec2(0.0f, static_cast<float>(usedRows) * (tileHeight + spacing) + S(4.0f)));
+        if (textures_.textures().empty()) {
+            wrappedMuted("No imported textures yet. Use Import, Ctrl+I, or drop PNG files "
+                         "onto the window.");
+        } else if (entries.size() == 1 && textureSearch_[0] != '\0') {
+            wrappedMuted("No textures match the search.");
+        }
+    }
+
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
+}
+
+void App::drawPropertiesPanel(float height) {
+    if (height < S(24.0f)) {
+        return;
+    }
+    const float startY = ImGui::GetCursorScreenPos().y;
+    Brush* brush = map_.brushById(selectedBrushId_);
+    drawSectionHeader(brush != nullptr ? "FACE / BRUSH" : "NO SELECTION");
+
+    const float used = ImGui::GetCursorScreenPos().y - startY;
+    const float childHeight = std::max(S(40.0f), height - used);
+    ImGui::BeginChild("##properties", ImVec2(0.0f, childHeight), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_None);
+
+    if (brush == nullptr) {
+        wrappedMuted("Select a brush in the 3D view or in the Top view to edit its faces, "
+                     "texture mapping and options.");
+        ImGui::Dummy(ImVec2(0.0f, S(6.0f)));
+        ImGui::SeparatorText("Quick workflow");
+        ImGui::BulletText("Import a PNG texture (Ctrl+I).");
+        ImGui::BulletText("Pick it in the texture browser.");
+        ImGui::BulletText("Press B and drag a box in the Top view.");
+        ImGui::BulletText("Click a brush face, then Apply.");
+        ImGui::Dummy(ImVec2(0.0f, S(6.0f)));
+        ImGui::TextDisabled("Tip: F frames the selection, Home frames the map.");
+    } else {
+        ImGui::PushID(brush->id);
+        const Entity* entity = map_.entityById(brush->entityId);
+        const std::string entityName = entity != nullptr ? entity->classname() : "worldspawn";
+        ImGui::Text("Brush #%d", brush->id);
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%s)", entityName.c_str());
+        const Vec3 center = brush->bounds.center();
+        const Vec3 size = brush->bounds.size();
+        ImGui::TextDisabled("Center %.0f, %.0f, %.0f", center.x, center.y, center.z);
+        ImGui::TextDisabled("Size %.0f x %.0f x %.0f", size.x, size.y, size.z);
+
+        std::string faceCurrent = "All faces";
+        if (selectedFace_ >= 0 && selectedFace_ < static_cast<int>(brush->faces.size())) {
+            faceCurrent = "Face " + std::to_string(selectedFace_) + "  " +
+                          faceSummary(brush->faces[selectedFace_]);
+        }
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##face_combo", faceCurrent.c_str())) {
+            if (ImGui::Selectable("All faces", selectedFace_ < 0)) {
+                selectedFace_ = -1;
+            }
+            for (size_t i = 0; i < brush->faces.size(); ++i) {
+                const std::string label = "Face " + std::to_string(i) + "  " +
+                                          faceSummary(brush->faces[i]);
+                if (ImGui::Selectable(label.c_str(), selectedFace_ == static_cast<int>(i))) {
+                    selectedFace_ = static_cast<int>(i);
+                }
+            }
+            ImGui::EndCombo();
+        }
+
+        Face* face = nullptr;
+        if (selectedFace_ >= 0 && selectedFace_ < static_cast<int>(brush->faces.size())) {
+            face = &brush->faces[selectedFace_];
+        }
+
+        const TextureAsset* shownTexture = nullptr;
+        bool faceTextureMissing = false;
+        if (face != nullptr) {
+            shownTexture = textures_.findForFace(face->texture);
+            if (shownTexture == nullptr) {
+                faceTextureMissing = true;
+                shownTexture = &textures_.missingTexture();
+            }
+        } else {
+            shownTexture = textures_.findForFace(activeTextureName_);
+            if (shownTexture == nullptr) {
+                shownTexture = &textures_.bareTexture();
+            }
+        }
+
+        ImGui::Dummy(ImVec2(0.0f, S(2.0f)));
+        const ImVec2 previewMin = ImGui::GetCursorScreenPos();
+        const float previewSize = S(44.0f);
+        ImGui::Dummy(ImVec2(previewSize, previewSize));
+        drawTexturePreview(ImGui::GetWindowDrawList(), *shownTexture, previewMin,
+                           ImVec2(previewMin.x + previewSize, previewMin.y + previewSize),
+                           S(3.0f));
+        ImGui::GetWindowDrawList()->AddRect(
+            previewMin, ImVec2(previewMin.x + previewSize, previewMin.y + previewSize),
+            theme::borderU32, S(3.0f));
+        ImGui::SameLine(0.0f, S(8.0f));
+        ImGui::BeginGroup();
+        std::string shownName;
+        if (face != nullptr) {
+            shownName = displayTextureName(face->texture);
+        } else if (shownTexture->bare) {
+            shownName = "Active: Bare";
+        } else {
+            shownName = "Active: " + shownTexture->name;
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::accent());
+        ImGui::TextWrapped("%s", shownName.c_str());
+        ImGui::PopStyleColor();
+        if (face != nullptr) {
+            if (faceTextureMissing) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kErrorU32));
+                ImGui::TextUnformatted("Missing in texture library");
+                ImGui::PopStyleColor();
+            } else {
+                ImGui::TextDisabled("%d x %d px", shownTexture->width, shownTexture->height);
+            }
+        } else {
+            ImGui::TextDisabled("%zu faces", brush->faces.size());
+        }
+        ImGui::EndGroup();
+
+        ImGui::Dummy(ImVec2(0.0f, S(2.0f)));
+        const float buttonWidth = (ImGui::GetContentRegionAvail().x - S(12.0f)) / 3.0f;
+        if (ImGui::Button("Fit", ImVec2(buttonWidth, 0.0f))) {
+            fitSelectedFaces(selectedFace_ < 0);
+        }
+        tooltipText("Cover the selected face (or the brush) with its texture.");
+        ImGui::SameLine();
+        if (ImGui::Button("Reset UV", ImVec2(buttonWidth, 0.0f))) {
+            int resetCount = 0;
+            if (selectedFace_ >= 0 &&
+                selectedFace_ < static_cast<int>(brush->faces.size())) {
+                resetTextureAlignment(brush->faces[selectedFace_]);
+                ++resetCount;
+            } else {
+                for (Face& brushFace : brush->faces) {
+                    resetTextureAlignment(brushFace);
+                    ++resetCount;
+                }
+            }
+            if (resetCount > 0) {
+                map_.modified = true;
+                setStatus("Reset texture alignment on " + std::to_string(resetCount) +
+                              " face(s).");
+            }
+        }
+        tooltipText("Reset UV axes, offsets, rotation and scale.");
+        ImGui::SameLine();
+        if (ImGui::Button("Bare", ImVec2(buttonWidth, 0.0f))) {
+            setSelectionBare(selectedFace_ < 0);
+        }
+        tooltipText("Remove the texture from the face or the whole brush.");
+
+        if (accentButton("Apply Active Texture", ImVec2(-FLT_MIN, 0.0f))) {
+            applyActiveTexture(selectedFace_ < 0);
+        }
+        tooltipText("Apply the active texture to the selected face, or to the whole brush "
+                    "when All faces is selected (Ctrl+T).");
+
+        if (face != nullptr) {
+            ImGui::Dummy(ImVec2(0.0f, S(3.0f)));
+            ImGui::TextDisabled("UV MAPPING");
+            ImGui::Separator();
+
+            bool changed = false;
+            if (ImGui::BeginTable("##uv_mapping", 2,
+                                  ImGuiTableFlags_SizingStretchSame |
+                                      ImGuiTableFlags_NoSavedSettings)) {
+                auto dragField = [&](const char* label, const char* id, float* value,
+                                     float speed, float minimum, float maximum,
+                                     const char* format) {
+                    ImGui::TableNextColumn();
+                    ImGui::TextDisabled("%s", label);
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    changed |= ImGui::DragFloat(id, value, speed, minimum, maximum, format);
+                };
+
+                ImGui::TableNextRow();
+                dragField("Rotation", "##rotation", &face->rotation, 0.5f, -360.0f, 360.0f,
+                          "%.1f deg");
+                dragField("U scale", "##uscale", &face->uScale, 0.01f, -64.0f, 64.0f,
+                          "%.3f");
+                ImGui::TableNextRow();
+                dragField("V scale", "##vscale", &face->vScale, 0.01f, -64.0f, 64.0f,
+                          "%.3f");
+                dragField("U offset", "##uoffset", &face->uOffset, 0.5f, -8192.0f, 8192.0f,
+                          "%.1f");
+                ImGui::TableNextRow();
+                dragField("V offset", "##voffset", &face->vOffset, 0.5f, -8192.0f, 8192.0f,
+                          "%.1f");
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("Face normal");
+                ImGui::TextUnformatted(faceNormalLabel(*face).c_str());
+                ImGui::EndTable();
+            }
+            if (changed) {
+                map_.modified = true;
+            }
+        } else {
+            wrappedMuted("Select a single face to edit rotation, scale and offsets.");
+        }
+
+        ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+        if (ImGui::Button("Frame selection (F)", ImVec2(-FLT_MIN, 0.0f))) {
+            frameSelection();
+        }
+        ImGui::PopID();
+    }
+
+    ImGui::EndChild();
+}
+
+void App::drawStatusBar(float y, float height, float width) {
+    ImGui::SetNextWindowPos(ImVec2(0.0f, y));
+    ImGui::SetNextWindowSize(ImVec2(width, height));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.082f, 0.096f, 0.114f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(10.0f), S(4.0f)));
+    ImGui::Begin("##status_bar", nullptr,
+                 kFixedWindowFlags | ImGuiWindowFlags_NoScrollbar |
+                     ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoNav);
+
+    const ImU32 color = statusKind_ == ToastKind::Error
+                            ? kStatusErrorU32
+                            : (statusKind_ == ToastKind::Success ? kStatusSuccessU32
+                                                                 : kStatusInfoU32);
+    const ImVec2 dotPosition = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(S(10.0f), ImGui::GetTextLineHeight()));
+    ImGui::GetWindowDrawList()->AddCircleFilled(
+        ImVec2(dotPosition.x + S(3.0f),
+               dotPosition.y + ImGui::GetTextLineHeight() * 0.5f),
+        S(3.0f), color, 12);
+    ImGui::SameLine(0.0f, S(2.0f));
+    ImGui::TextUnformatted(statusText_.c_str());
+
+    std::string rightText;
+    if (cursorIn2D_ && !ImGui::GetIO().WantTextInput) {
+        const Vec2 snapped = snapPoint(cursorWorld2D_);
+        rightText = "X " + compactNumber(snapped.x) + "   Y " + compactNumber(snapped.y);
+    } else if (const Brush* brush = map_.brushById(selectedBrushId_)) {
+        rightText = "Brush #" + std::to_string(brush->id);
+        if (selectedFace_ >= 0 && selectedFace_ < static_cast<int>(brush->faces.size())) {
+            rightText += "   " + faceNormalLabel(brush->faces[selectedFace_]);
+        }
+    } else {
+        rightText = std::to_string(map_.brushes.size()) + " brushes";
+    }
+    rightText += "   |   " + std::to_string(textureCount()) + " textures";
+    const float rightWidth = ImGui::CalcTextSize(rightText.c_str()).x;
+    const float targetX = ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x -
+                          rightWidth;
+    if (targetX > ImGui::GetCursorPosX() + S(12.0f)) {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(targetX);
+        ImGui::PushStyleColor(ImGuiCol_Text, theme::textMutedU32);
+        ImGui::TextUnformatted(rightText.c_str());
+        ImGui::PopStyleColor();
+    }
+
+    const ImVec2 windowPosition = ImGui::GetWindowPos();
+    ImGui::GetWindowDrawList()->AddLine(
+        windowPosition, ImVec2(windowPosition.x + width, windowPosition.y),
+        IM_COL32(48, 57, 69, 255), 1.0f);
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
+void App::drawModals() {
+    ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+
+    if (requestUnsavedPopup_) {
+        requestUnsavedPopup_ = false;
+        pendingAction_ = pendingAction_ == PendingAction::None ? PendingAction::Quit
+                                                              : pendingAction_;
+        ImGui::OpenPopup("Unsaved changes##pickaxe");
+        unsavedPopupOpen_ = true;
+    }
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Unsaved changes##pickaxe", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("This map has unsaved changes.");
+        ImGui::TextDisabled("%s", map_.displayName().c_str());
+        ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+        ImGui::TextWrapped("What would you like to do before continuing?");
+        ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+        const float buttonWidth = S(104.0f);
+        if (accentButton("Save", ImVec2(buttonWidth, 0.0f))) {
+            if (saveDocument()) {
+                const PendingAction action = pendingAction_;
+                pendingAction_ = PendingAction::None;
+                ImGui::CloseCurrentPopup();
+                executeAction(action);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard", ImVec2(buttonWidth, 0.0f))) {
+            const PendingAction action = pendingAction_;
+            pendingAction_ = PendingAction::None;
+            ImGui::CloseCurrentPopup();
+            executeAction(action);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(buttonWidth, 0.0f))) {
+            pendingAction_ = PendingAction::None;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    } else if (unsavedPopupOpen_) {
+        unsavedPopupOpen_ = false;
+        pendingAction_ = PendingAction::None;
+    }
+
+    if (requestErrorPopup_) {
+        requestErrorPopup_ = false;
+        ImGui::OpenPopup("Error##pickaxe");
+        errorPopupOpen_ = true;
+    }
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Error##pickaxe", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (theme::boldFont != nullptr) {
+            ImGui::PushFont(theme::boldFont);
+        }
+        ImGui::TextUnformatted(errorTitle_.empty() ? "Something went wrong"
+                                                   : errorTitle_.c_str());
+        if (theme::boldFont != nullptr) {
+            ImGui::PopFont();
+        }
+        ImGui::Dummy(ImVec2(0.0f, S(3.0f)));
+        ImGui::PushTextWrapPos(S(560.0f));
+        ImGui::TextUnformatted(errorMessage_.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+        if (errorTitle_.find("Texture") != std::string::npos) {
+            if (ImGui::Button("Open textures folder", ImVec2(S(168.0f), 0.0f))) {
+                showInExplorer(textures_.textureFolder());
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+        }
+        if (accentButton("OK", ImVec2(S(84.0f), 0.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    } else if (errorPopupOpen_) {
+        errorPopupOpen_ = false;
+    }
+
+    if (showControlsPopupRequest_) {
+        showControlsPopupRequest_ = false;
+        ImGui::OpenPopup("Controls##pickaxe");
+    }
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Controls##pickaxe", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (theme::boldFont != nullptr) {
+            ImGui::PushFont(theme::boldFont);
+        }
+        ImGui::TextUnformatted("Pickaxe controls");
+        if (theme::boldFont != nullptr) {
+            ImGui::PopFont();
+        }
+        ImGui::SeparatorText("File");
+        ImGui::BulletText("Ctrl+N   New map");
+        ImGui::BulletText("Ctrl+O   Open map");
+        ImGui::BulletText("Ctrl+S   Save       Ctrl+Shift+S   Save as");
+        ImGui::BulletText("Ctrl+I   Import textures");
+        ImGui::SeparatorText("Editing");
+        ImGui::BulletText("V   Select tool        B   Box tool");
+        ImGui::BulletText("Ctrl+T   Apply active texture");
+        ImGui::BulletText("Ctrl+D   Duplicate       Del   Delete brush");
+        ImGui::BulletText("Esc   Cancel drag / deselect");
+        ImGui::SeparatorText("Top view (2D)");
+        ImGui::BulletText("Middle or right drag: pan     Alt+left drag: pan");
+        ImGui::BulletText("Mouse wheel: zoom at cursor");
+        ImGui::BulletText("Box tool: left drag to create a brush");
+        ImGui::BulletText("Select tool: left drag a brush to move it on the grid");
+        ImGui::SeparatorText("3D view");
+        ImGui::BulletText("Right mouse: look around");
+        ImGui::BulletText("W/A/S/D: fly     Q/E: down/up     Shift: faster");
+        ImGui::BulletText("Mouse wheel: dolly     Left click: select a face");
+        ImGui::BulletText("F: frame selection     Home: frame all");
+        ImGui::SeparatorText("Texture workflow");
+        ImGui::BulletText("Import PNG files, pick a texture, then drag a box.");
+        ImGui::BulletText("Click a face in 3D, then Apply or double-click a texture.");
+        ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+        if (accentButton("Close", ImVec2(S(100.0f), 0.0f)) ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    if (showAboutPopupRequest_) {
+        showAboutPopupRequest_ = false;
+        ImGui::OpenPopup("About Pickaxe##pickaxe");
+    }
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("About Pickaxe##pickaxe", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (theme::boldFont != nullptr) {
+            ImGui::PushFont(theme::boldFont);
+        }
+        ImGui::TextUnformatted("Pickaxe 0.1");
+        if (theme::boldFont != nullptr) {
+            ImGui::PopFont();
+        }
+        ImGui::TextDisabled("A brush-first editor for Quake and GoldSource maps.");
+        ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+        ImGui::TextUnformatted("Create boxes, apply textures, and save Valve 220 .map files.");
+        ImGui::TextDisabled("Textures: %s", TextureLibrary::supportedExtensionList().c_str());
+        ImGui::TextDisabled("Built with Dear ImGui, stb_image and OpenGL.");
+        ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+        if (accentButton("Close", ImVec2(S(100.0f), 0.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    (void)io;
+}
+
+} // namespace px
