@@ -32,7 +32,7 @@ Valve 220 `.map` files without digging through a wall of unrelated options.
 
 ## Requirements
 
-- Windows 10 or 11.
+- Windows 10 or 11. (Windows 7 is not supported!!)
 - A C++20 compiler and CMake 3.20+.
 - OpenGL 2.1-capable graphics drivers (virtually all desktop GPUs).
 - MinGW-w64 (tested with GCC 16.2), Ninja 1.13 and CMake 4.4 are what the
