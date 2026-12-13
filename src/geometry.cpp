@@ -45,6 +45,14 @@ Mat4 lookAtMatrix(const Vec3& eye, const Vec3& target, const Vec3& up) {
     return result;
 }
 
+Vec3 transformPoint(const Mat4& matrix, const Vec3& point, float& outW) {
+    const float* m = matrix.m;
+    outW = m[3] * point.x + m[7] * point.y + m[11] * point.z + m[15];
+    return {m[0] * point.x + m[4] * point.y + m[8] * point.z + m[12],
+            m[1] * point.x + m[5] * point.y + m[9] * point.z + m[13],
+            m[2] * point.x + m[6] * point.y + m[10] * point.z + m[14]};
+}
+
 Plane planeFromPoints(const Vec3& p0, const Vec3& p1, const Vec3& p2) {
     Plane plane;
     const Vec3 normal = cross(p0 - p1, p2 - p1);

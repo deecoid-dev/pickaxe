@@ -1,0 +1,19 @@
+Start testing: Dec 13 11:33 RTZ 2 (çèìà)
+----------------------------------------------------------
+1/1 Testing: map_core
+1/1 Test: map_core
+Command: "C:/Users/deecoid/Desktop/pickaxe/build/pickaxe_tests.exe"
+Directory: C:/Users/deecoid/Desktop/pickaxe/build
+"map_core" start time: Dec 13 11:33 RTZ 2 (çèìà)
+Output:
+----------------------------------------------------------
+All map tests passed.
+<end of output>
+Test time =   0.14 sec
+----------------------------------------------------------
+Test Passed.
+"map_core" end time: Dec 13 11:33 RTZ 2 (çèìà)
+"map_core" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 13 11:33 RTZ 2 (çèìà)

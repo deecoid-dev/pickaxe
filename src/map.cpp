@@ -116,6 +116,18 @@ Face makeFaceWithOutwardNormal(const Vec3& a, const Vec3& b, const Vec3& c, cons
     return face;
 }
 
+Vec3 rotateVectorAroundAxis(const Vec3& vector, const Vec3& axis, float angleRadians) {
+    const float cosAngle = std::cos(angleRadians);
+    const float sinAngle = std::sin(angleRadians);
+    return vector * cosAngle + cross(axis, vector) * sinAngle +
+           axis * (dot(axis, vector) * (1.0f - cosAngle));
+}
+
+Vec3 rotatePointAroundAxis(const Vec3& point, const Vec3& center, const Vec3& axis,
+                           float angleRadians) {
+    return center + rotateVectorAroundAxis(point - center, axis, angleRadians);
+}
+
 // ---------------------------------------------------------------------------
 // Tokenizer for .map files
 // ---------------------------------------------------------------------------
@@ -803,6 +815,29 @@ void translateBrush(Brush& brush, const Vec3& offset) {
         brush.bounds.minimum += offset;
         brush.bounds.maximum += offset;
     }
+}
+
+void rotateBrush(Brush& brush, const Vec3& center, const Vec3& axis, float degrees) {
+    const Vec3 direction = normalize(axis);
+    if (lengthSquared(direction) < 1e-8f || std::fabs(degrees) < 1e-6f) {
+        return;
+    }
+    const float angle = radians(degrees);
+    for (Face& face : brush.faces) {
+        const Vec3 previousU = face.uAxis;
+        const Vec3 previousV = face.vAxis;
+        face.p0 = rotatePointAroundAxis(face.p0, center, direction, angle);
+        face.p1 = rotatePointAroundAxis(face.p1, center, direction, angle);
+        face.p2 = rotatePointAroundAxis(face.p2, center, direction, angle);
+        face.uAxis = rotateVectorAroundAxis(previousU, direction, angle);
+        face.vAxis = rotateVectorAroundAxis(previousV, direction, angle);
+        // Keep the texture anchored to the rotated surface: dot(P_new, U_new)
+        // must equal dot(P_old, U_old) for points that rotate with the brush.
+        face.uOffset += dot(center, previousU - face.uAxis);
+        face.vOffset += dot(center, previousV - face.vAxis);
+        face.updatePlaneFromPoints();
+    }
+    rebuildBrush(brush);
 }
 
 std::string faceNormalLabel(const Face& face) {

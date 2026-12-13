@@ -8,13 +8,17 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <limits>
 #include <set>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -233,6 +237,7 @@ bool App::initialize(void* windowHandle, const std::filesystem::path& executable
         fitTopView(defaultBounds);
     }
 
+    resetHistory();
     error.clear();
     return true;
 }
@@ -247,6 +252,63 @@ std::wstring App::windowTitle() const {
         title += " *";
     }
     return utf8ToPath(title).wstring();
+}
+
+std::filesystem::path App::screenshotsFolder() const {
+    return executableDirectory_ / "screenshots";
+}
+
+std::filesystem::path App::makeScreenshotPath() const {
+    const auto now = std::chrono::system_clock::now();
+    const auto milliseconds =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) %
+        1000;
+    const std::time_t seconds = std::chrono::system_clock::to_time_t(now);
+    std::tm localTime{};
+    localtime_s(&localTime, &seconds);
+
+    char stamp[32] = {};
+    std::strftime(stamp, sizeof(stamp), "pickaxe_%Y%m%d_%H%M%S", &localTime);
+    char suffix[8] = {};
+    std::snprintf(suffix, sizeof(suffix), "%03d",
+                  static_cast<int>(milliseconds.count()));
+
+    std::string stem = std::string(stamp) + "_" + suffix;
+    std::filesystem::path candidate = screenshotsFolder() / (stem + ".png");
+    int attempt = 2;
+    std::error_code error;
+    while (std::filesystem::exists(candidate, error) && attempt < 1000) {
+        candidate = screenshotsFolder() /
+                    (stem + "_" + std::to_string(attempt) + ".png");
+        ++attempt;
+    }
+    return candidate;
+}
+
+void App::requestScreenshot() {
+    if (screenshotPending_ || screenshotReady_) {
+        return;
+    }
+    screenshotPath_ = makeScreenshotPath();
+    screenshotPending_ = true;
+    screenshotReady_ = false;
+    screenshotDelay_ = 0.15f;
+    setStatus("Taking screenshot...");
+}
+
+void App::finishScreenshot(bool saved, const std::string& error) {
+    screenshotPending_ = false;
+    screenshotReady_ = false;
+    screenshotDelay_ = 0.0f;
+    if (saved) {
+        std::error_code relativeError;
+        std::filesystem::path shown =
+            std::filesystem::relative(screenshotPath_, executableDirectory_, relativeError);
+        setStatus("Screenshot saved: " + pathToUtf8(relativeError ? screenshotPath_ : shown),
+                  ToastKind::Success);
+    } else {
+        setStatus("Screenshot failed: " + error, ToastKind::Error);
+    }
 }
 
 void App::requestClose() {
@@ -265,6 +327,12 @@ void App::frame() {
     updateSelectionValidity();
 
     ImGuiIO& io = ImGui::GetIO();
+    if (screenshotPending_ && !screenshotReady_) {
+        screenshotDelay_ -= io.DeltaTime;
+        if (screenshotDelay_ <= 0.0f) {
+            screenshotReady_ = true;
+        }
+    }
     const bool modalOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
     handleGlobalShortcuts(modalOpen);
 
@@ -342,6 +410,9 @@ void App::updateSelectionValidity() {
 void App::handleGlobalShortcuts(bool modalOpen) {
     ImGuiIO& io = ImGui::GetIO();
     const bool typing = io.WantTextInput;
+    if (ImGui::IsKeyPressed(ImGuiKey_F12, false)) {
+        requestScreenshot();
+    }
     if (modalOpen || typing) {
         return;
     }
@@ -365,6 +436,16 @@ void App::handleGlobalShortcuts(bool modalOpen) {
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_T, false)) {
         applyActiveTexture(selectedFace_ < 0);
     }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+        if (io.KeyShift) {
+            redo();
+        } else {
+            undo();
+        }
+    }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
+        redo();
+    }
     if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
         deleteSelectedBrush();
     }
@@ -385,18 +466,18 @@ void App::handleGlobalShortcuts(bool modalOpen) {
         tool_ = Tool::Select;
         setStatus("Select tool.");
     }
+    if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_M, false)) {
+        tool_ = Tool::Move;
+        setStatus("Move tool - drag a gizmo axis in the 3D view.");
+    }
+    if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_R, false)) {
+        tool_ = Tool::Rotate;
+        setStatus("Rotate tool - drag a gizmo ring in the 3D view.");
+    }
     if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-        if (boxDragActive_) {
-            boxDragActive_ = false;
+        if (!cancelActiveTransforms()) {
+            clearSelection();
         }
-        if (moveActive_) {
-            if (Brush* brush = map_.brushById(moveOriginal_.id)) {
-                *brush = moveOriginal_;
-            }
-            moveActive_ = false;
-            moveDelta_ = {0.0f, 0.0f};
-        }
-        clearSelection();
     }
 }
 
@@ -435,6 +516,13 @@ void App::drawMainMenu(float& menuHeight) {
     }
 
     if (ImGui::BeginMenu("Edit")) {
+        if (ImGui::MenuItem("Undo", "Ctrl+Z", false, canUndo())) {
+            undo();
+        }
+        if (ImGui::MenuItem("Redo", "Ctrl+Y", false, canRedo())) {
+            redo();
+        }
+        ImGui::Separator();
         Brush* selected = map_.brushById(selectedBrushId_);
         if (ImGui::MenuItem("Apply Active Texture", "Ctrl+T", false, selected != nullptr)) {
             applyActiveTexture(selectedFace_ < 0);
@@ -467,6 +555,15 @@ void App::drawMainMenu(float& menuHeight) {
         }
         ImGui::Separator();
         ImGui::MenuItem("Show Grid", nullptr, &showGrid_);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Save Screenshot", "F12")) {
+            requestScreenshot();
+        }
+        if (ImGui::MenuItem("Open Screenshots Folder")) {
+            std::error_code error;
+            std::filesystem::create_directories(screenshotsFolder(), error);
+            showInExplorer(screenshotsFolder());
+        }
         ImGui::EndMenu();
     }
 
@@ -476,6 +573,12 @@ void App::drawMainMenu(float& menuHeight) {
         }
         if (ImGui::MenuItem("Box", "B", tool_ == Tool::Box)) {
             tool_ = Tool::Box;
+        }
+        if (ImGui::MenuItem("Move", "M", tool_ == Tool::Move)) {
+            tool_ = Tool::Move;
+        }
+        if (ImGui::MenuItem("Rotate", "R", tool_ == Tool::Rotate)) {
+            tool_ = Tool::Rotate;
         }
         ImGui::EndMenu();
     }
@@ -518,6 +621,20 @@ void App::drawToolbar(float top, float height, float windowWidth) {
     }
     tooltipText("Save map (Ctrl+S)");
     ImGui::SameLine();
+    ImGui::BeginDisabled(!canUndo());
+    if (ImGui::Button("Undo", ImVec2(S(52.0f), buttonHeight))) {
+        undo();
+    }
+    ImGui::EndDisabled();
+    tooltipText("Undo the last edit (Ctrl+Z)");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canRedo());
+    if (ImGui::Button("Redo", ImVec2(S(52.0f), buttonHeight))) {
+        redo();
+    }
+    ImGui::EndDisabled();
+    tooltipText("Redo the last undone edit (Ctrl+Y or Ctrl+Shift+Z)");
+    ImGui::SameLine();
     if (ImGui::Button("Import textures", ImVec2(0.0f, buttonHeight))) {
         importTexturesWithDialog();
     }
@@ -534,8 +651,19 @@ void App::drawToolbar(float top, float height, float windowWidth) {
         }
         if (ImGui::Button(label, ImVec2(S(68.0f), buttonHeight))) {
             tool_ = tool;
-            if (tool == Tool::Box) {
+            switch (tool) {
+            case Tool::Box:
                 setStatus("Box tool - drag in the Top view to create a brush.");
+                break;
+            case Tool::Select:
+                setStatus("Select tool.");
+                break;
+            case Tool::Move:
+                setStatus("Move tool - drag a gizmo axis in the 3D view.");
+                break;
+            case Tool::Rotate:
+                setStatus("Rotate tool - drag a gizmo ring in the 3D view.");
+                break;
             }
         }
         if (active) {
@@ -546,6 +674,10 @@ void App::drawToolbar(float top, float height, float windowWidth) {
     toolButton("Select", Tool::Select, "Select brushes and faces (V)");
     ImGui::SameLine();
     toolButton("Box", Tool::Box, "Draw a new brush in the Top view (B)");
+    ImGui::SameLine();
+    toolButton("Move", Tool::Move, "Move the selected brush with the 3D gizmo (M)");
+    ImGui::SameLine();
+    toolButton("Rotate", Tool::Rotate, "Rotate the selected brush with the 3D gizmo (R)");
 
     ImGui::SameLine(0.0f, S(14.0f));
     ImGui::AlignTextToFramePadding();
@@ -627,7 +759,22 @@ void App::drawLeftPanel(float x, float y, float width, float height) {
     drawSectionHeader("BRUSH CREATION");
     ImGui::TextDisabled("Tool");
     ImGui::SameLine();
-    ImGui::TextUnformatted(tool_ == Tool::Box ? "Box" : "Select");
+    const char* toolLabel = "Select";
+    switch (tool_) {
+    case Tool::Select:
+        toolLabel = "Select";
+        break;
+    case Tool::Box:
+        toolLabel = "Box";
+        break;
+    case Tool::Move:
+        toolLabel = "Move";
+        break;
+    case Tool::Rotate:
+        toolLabel = "Rotate";
+        break;
+    }
+    ImGui::TextUnformatted(toolLabel);
 
     if (ImGui::BeginTable("##brush_dimensions", 2,
                           ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings)) {
@@ -656,7 +803,8 @@ void App::drawLeftPanel(float x, float y, float width, float height) {
     tooltipText("Uses the current Top view center and the dimensions above");
 
     wrappedMuted("Tip: pick Box in the toolbar and drag directly in the Top view. "
-                 "A new brush inherits the active texture.");
+                 "A new brush inherits the active texture. Use Move (M) or Rotate (R) "
+                 "for 3D gizmos.");
 
     ImGui::Checkbox("Auto-fit texture on apply", &autoFitTextures_);
     tooltipText("Scale U/V so the texture covers the selected face or brush");
@@ -762,7 +910,7 @@ void App::drawRightPanel(float x, float y, float width, float height) {
     ImGui::Begin("##right_panel", nullptr, kPanelFlags);
 
     const float available = ImGui::GetContentRegionAvail().y;
-    float textureSectionHeight = std::max(S(260.0f), available * 0.52f);
+    float textureSectionHeight = std::max(S(260.0f), available * 0.48f);
     textureSectionHeight =
         std::min(textureSectionHeight, std::max(S(190.0f), available - S(190.0f)));
     drawTextureBrowser(textureSectionHeight);
@@ -826,6 +974,7 @@ void App::createBox(const Vec3& minimum, const Vec3& maximum) {
     const std::string textureName =
         activeTexture->bare ? kUnassignedTexture : activeTexture->name;
 
+    beginEdit("Create brush");
     int entityId = map_.worldEntityId();
     Brush brush = makeBoxBrush(minimum, maximum, entityId, textureName);
     Brush& added = map_.addBrush(std::move(brush), entityId);
@@ -850,6 +999,7 @@ void App::duplicateSelectedBrush() {
         setStatus("Select a brush first.", ToastKind::Error);
         return;
     }
+    beginEdit("Duplicate brush");
     Brush* duplicate = map_.duplicateBrush(selected->id, Vec3{snap_, snap_, 0.0f});
     if (duplicate == nullptr) {
         return;
@@ -865,6 +1015,7 @@ void App::deleteSelectedBrush() {
         return;
     }
     const int removedId = selectedBrushId_;
+    beginEdit("Delete brush");
     map_.removeBrush(removedId);
     clearSelection();
     map_.modified = true;
@@ -884,6 +1035,7 @@ void App::applyActiveTexture(bool allFaces) {
     const std::string textureName =
         activeTexture->bare ? kUnassignedTexture : activeTexture->name;
 
+    beginEdit("Apply texture");
     int applied = 0;
     if (!allFaces && selectedFace_ >= 0 &&
         selectedFace_ < static_cast<int>(brush->faces.size())) {
@@ -926,6 +1078,7 @@ void App::setSelectionBare(bool allFaces) {
     if (brush == nullptr) {
         return;
     }
+    beginEdit("Remove texture");
     int applied = 0;
     if (!allFaces && selectedFace_ >= 0 &&
         selectedFace_ < static_cast<int>(brush->faces.size())) {
@@ -948,6 +1101,7 @@ void App::fitSelectedFaces(bool allFaces) {
     if (brush == nullptr) {
         return;
     }
+    beginEdit("Fit texture");
     int fitted = 0;
     auto fitFace = [&](Face& face) {
         const TextureAsset& texture = textures_.resolve(face.texture);
@@ -1000,6 +1154,97 @@ void App::validateSelectedFace() {
     }
 }
 
+void App::beginEdit(const std::string& label) {
+    HistoryEntry entry;
+    entry.document = map_;
+    entry.selectedBrushId = selectedBrushId_;
+    entry.selectedFace = selectedFace_;
+    entry.label = label.empty() ? std::string("Edit") : label;
+    undoStack_.push_back(std::move(entry));
+
+    constexpr size_t kMaxUndoEntries = 96;
+    if (undoStack_.size() > kMaxUndoEntries) {
+        undoStack_.erase(undoStack_.begin(),
+                         undoStack_.begin() +
+                             static_cast<std::ptrdiff_t>(undoStack_.size() - kMaxUndoEntries));
+    }
+    redoStack_.clear();
+}
+
+void App::undo() {
+    if (cancelActiveTransforms()) {
+        setStatus("Cancelled the active drag.");
+        return;
+    }
+    if (undoStack_.empty()) {
+        setStatus("Nothing to undo.");
+        return;
+    }
+
+    HistoryEntry redoEntry;
+    redoEntry.document = map_;
+    redoEntry.selectedBrushId = selectedBrushId_;
+    redoEntry.selectedFace = selectedFace_;
+    redoEntry.label = undoStack_.back().label;
+    redoStack_.push_back(std::move(redoEntry));
+
+    HistoryEntry entry = std::move(undoStack_.back());
+    undoStack_.pop_back();
+    const std::string label = entry.label;
+    map_ = std::move(entry.document);
+    selectedBrushId_ = entry.selectedBrushId;
+    selectedFace_ = entry.selectedFace;
+    hoveredBrushId_ = 0;
+    hoveredFace_ = -1;
+    hoveredBrush2D_ = 0;
+    validateSelectedFace();
+    refreshModifiedFlag();
+    setStatus("Undo: " + label + ".");
+}
+
+void App::redo() {
+    if (cancelActiveTransforms()) {
+        setStatus("Cancelled the active drag.");
+        return;
+    }
+    if (redoStack_.empty()) {
+        setStatus("Nothing to redo.");
+        return;
+    }
+
+    HistoryEntry undoEntry;
+    undoEntry.document = map_;
+    undoEntry.selectedBrushId = selectedBrushId_;
+    undoEntry.selectedFace = selectedFace_;
+    undoEntry.label = redoStack_.back().label;
+    undoStack_.push_back(std::move(undoEntry));
+
+    HistoryEntry entry = std::move(redoStack_.back());
+    redoStack_.pop_back();
+    const std::string label = entry.label;
+    map_ = std::move(entry.document);
+    selectedBrushId_ = entry.selectedBrushId;
+    selectedFace_ = entry.selectedFace;
+    hoveredBrushId_ = 0;
+    hoveredFace_ = -1;
+    hoveredBrush2D_ = 0;
+    validateSelectedFace();
+    refreshModifiedFlag();
+    setStatus("Redo: " + label + ".");
+}
+
+void App::resetHistory() {
+    undoStack_.clear();
+    redoStack_.clear();
+    savedMapText_ = saveMapToString(map_);
+    savedStateValid_ = true;
+    map_.modified = false;
+}
+
+void App::refreshModifiedFlag() {
+    map_.modified = !savedStateValid_ || saveMapToString(map_) != savedMapText_;
+}
+
 void App::requestAction(PendingAction action) {
     if (action == PendingAction::None || wantsQuit_) {
         return;
@@ -1029,6 +1274,7 @@ void App::executeAction(PendingAction action) {
 }
 
 void App::newMap() {
+    cancelActiveTransforms();
     map_.newDocument();
     clearSelection();
     hoveredBrushId_ = 0;
@@ -1037,6 +1283,7 @@ void App::newMap() {
     boxDragActive_ = false;
     moveActive_ = false;
     selectedFace_ = -1;
+    resetHistory();
     frameAll(true);
     setStatus("New map created. Drag a box in the Top view to begin.");
 }
@@ -1056,6 +1303,7 @@ bool App::openMapPath(const std::filesystem::path& path) {
         return false;
     }
 
+    cancelActiveTransforms();
     map_ = std::move(result.document);
     clearSelection();
     hoveredBrushId_ = 0;
@@ -1063,6 +1311,7 @@ bool App::openMapPath(const std::filesystem::path& path) {
     hoveredBrush2D_ = 0;
     boxDragActive_ = false;
     moveActive_ = false;
+    resetHistory();
     frameAll(true);
 
     std::set<std::string> missingTextures;
@@ -1106,6 +1355,8 @@ bool App::saveDocument() {
         return false;
     }
     map_.modified = false;
+    savedMapText_ = saveMapToString(map_);
+    savedStateValid_ = true;
     lastSaveError_.clear();
     setStatus("Saved " + map_.displayName() + ".", ToastKind::Success);
     return true;
@@ -1125,6 +1376,8 @@ bool App::saveDocumentAs() {
     }
     map_.filePath = *path;
     map_.modified = false;
+    savedMapText_ = saveMapToString(map_);
+    savedStateValid_ = true;
     lastSaveError_.clear();
     setStatus("Saved " + map_.displayName() + ".", ToastKind::Success);
     return true;
@@ -1247,6 +1500,116 @@ void drawPaneBorder(ImDrawList* drawList, const ViewportRect& rect, bool hovered
     drawList->AddRect(ImVec2(rect.x, rect.y),
                       ImVec2(rect.x + rect.width, rect.y + rect.height),
                       hovered ? IM_COL32(94, 106, 122, 255) : theme::borderU32, 0.0f, 0, 1.0f);
+}
+
+float distanceToSegmentSquared(const ImVec2& point, const ImVec2& a, const ImVec2& b) {
+    const ImVec2 ab(b.x - a.x, b.y - a.y);
+    const float lengthSquared2 = ab.x * ab.x + ab.y * ab.y;
+    if (lengthSquared2 < 1e-5f) {
+        const float dx = point.x - a.x;
+        const float dy = point.y - a.y;
+        return dx * dx + dy * dy;
+    }
+    float t = ((point.x - a.x) * ab.x + (point.y - a.y) * ab.y) / lengthSquared2;
+    t = clampf(t, 0.0f, 1.0f);
+    const float dx = point.x - (a.x + ab.x * t);
+    const float dy = point.y - (a.y + ab.y * t);
+    return dx * dx + dy * dy;
+}
+
+bool rayPlanePoint(const Ray& ray, const Vec3& planePoint, const Vec3& planeNormal, Vec3& out) {
+    const float denominator = dot(ray.direction, planeNormal);
+    if (std::fabs(denominator) < 1e-5f) {
+        return false;
+    }
+    const float t = dot(planePoint - ray.origin, planeNormal) / denominator;
+    if (t < 0.0f) {
+        return false;
+    }
+    out = ray.origin + ray.direction * t;
+    return true;
+}
+
+bool closestLineParameter(const Ray& ray, const Vec3& lineOrigin, const Vec3& lineDirection,
+                          float& outParameter) {
+    const Vec3 w0 = lineOrigin - ray.origin;
+    const float b = dot(lineDirection, ray.direction);
+    const float denominator = 1.0f - b * b;
+    if (std::fabs(denominator) < 0.02f) {
+        return false;
+    }
+    const float d = dot(lineDirection, w0);
+    const float e = dot(ray.direction, w0);
+    outParameter = (b * e - d) / denominator;
+    return true;
+}
+
+float shortestAngleDelta(float current, float previous) {
+    float delta = current - previous;
+    while (delta > kPi) {
+        delta -= 2.0f * kPi;
+    }
+    while (delta < -kPi) {
+        delta += 2.0f * kPi;
+    }
+    return delta;
+}
+
+ImU32 axisColor(int axis, bool highlighted) {
+    if (highlighted) {
+        return theme::accentU32;
+    }
+    switch (axis) {
+    case 0:
+        return IM_COL32(232, 92, 79, 235);
+    case 1:
+        return IM_COL32(110, 200, 118, 235);
+    case 2:
+        return IM_COL32(96, 154, 238, 235);
+    default:
+        return IM_COL32(220, 228, 238, 235);
+    }
+}
+
+const char* axisName(int axis) {
+    switch (axis) {
+    case 0:
+        return "X";
+    case 1:
+        return "Y";
+    case 2:
+        return "Z";
+    default:
+        return "XY";
+    }
+}
+
+Vec3 axisDirection(int axis) {
+    switch (axis) {
+    case 0:
+        return {1.0f, 0.0f, 0.0f};
+    case 1:
+        return {0.0f, 1.0f, 0.0f};
+    default:
+        return {0.0f, 0.0f, 1.0f};
+    }
+}
+
+void axisBasis(int axis, Vec3& u, Vec3& v) {
+    switch (axis) {
+    case 0:
+        u = {0.0f, 1.0f, 0.0f};
+        v = {0.0f, 0.0f, 1.0f};
+        break;
+    case 1:
+        u = {1.0f, 0.0f, 0.0f};
+        v = {0.0f, 0.0f, 1.0f};
+        break;
+    default:
+        u = {1.0f, 0.0f, 0.0f};
+        v = {0.0f, 1.0f, 0.0f};
+        break;
+    }
 }
 
 } // namespace
@@ -1372,6 +1735,28 @@ void App::interact2D(const ViewportRect& rect, bool hovered) {
             boxDragActive_ = true;
             boxDragStart_ = snapPoint(cursorWorld2D_);
             boxDragCurrent_ = boxDragStart_;
+        } else if (tool_ == Tool::Rotate) {
+            const int hit = pickBrush2D(cursorWorld2D_);
+            if (hit != 0) {
+                if (hit != selectedBrushId_) {
+                    selectBrush(hit, -1);
+                }
+                if (Brush* brush = map_.brushById(hit)) {
+                    rotate2DActive_ = true;
+                    rotate2DOriginal_ = *brush;
+                    rotate2DCenter_ = brush->bounds.valid()
+                                          ? brush->bounds.center()
+                                          : Vec3{cursorWorld2D_.x, cursorWorld2D_.y, 0.0f};
+                    const float dx = cursorWorld2D_.x - rotate2DCenter_.x;
+                    const float dy = cursorWorld2D_.y - rotate2DCenter_.y;
+                    rotate2DLastAngle_ = std::atan2(dy, dx);
+                    rotate2DRawAngle_ = 0.0f;
+                    rotate2DAngle_ = 0.0f;
+                    rotate2DHistoryPushed_ = false;
+                }
+            } else {
+                clearSelection();
+            }
         } else {
             const int hit = pickBrush2D(cursorWorld2D_);
             if (hit != 0) {
@@ -1383,6 +1768,7 @@ void App::interact2D(const ViewportRect& rect, bool hovered) {
                     moveOriginal_ = *brush;
                     moveStartSnapped_ = snapPoint(cursorWorld2D_);
                     moveDelta_ = Vec2(0.0f, 0.0f);
+                    moveHistoryPushed_ = false;
                 }
             } else {
                 clearSelection();
@@ -1410,18 +1796,27 @@ void App::interact2D(const ViewportRect& rect, bool hovered) {
         const Vec2 delta(target.x - moveStartSnapped_.x, target.y - moveStartSnapped_.y);
         if (std::fabs(delta.x - moveDelta_.x) > 0.001f ||
             std::fabs(delta.y - moveDelta_.y) > 0.001f) {
+            if (!moveHistoryPushed_) {
+                beginEdit("Move brush");
+                moveHistoryPushed_ = true;
+            }
             moveDelta_ = delta;
             if (Brush* brush = map_.brushById(moveOriginal_.id)) {
                 *brush = moveOriginal_;
                 translateBrush(*brush, Vec3{delta.x, delta.y, 0.0f});
             }
+            map_.modified = true;
         }
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             const bool moved =
                 std::fabs(moveDelta_.x) > 0.001f || std::fabs(moveDelta_.y) > 0.001f;
+            if (!moved && moveHistoryPushed_ && !undoStack_.empty()) {
+                undoStack_.pop_back();
+                refreshModifiedFlag();
+            }
             moveActive_ = false;
+            moveHistoryPushed_ = false;
             if (moved) {
-                map_.modified = true;
                 setStatus("Moved brush #" + std::to_string(moveOriginal_.id) + " by " +
                               compactNumber(moveDelta_.x) + ", " +
                               compactNumber(moveDelta_.y) + " units.",
@@ -1431,16 +1826,63 @@ void App::interact2D(const ViewportRect& rect, bool hovered) {
         }
     }
 
+    if (rotate2DActive_) {
+        const float dx = cursorWorld2D_.x - rotate2DCenter_.x;
+        const float dy = cursorWorld2D_.y - rotate2DCenter_.y;
+        const float current = std::atan2(dy, dx);
+        const float delta = shortestAngleDelta(current, rotate2DLastAngle_);
+        rotate2DLastAngle_ = current;
+        rotate2DRawAngle_ += degrees(delta);
+
+        const float step = io.KeyShift ? 1.0f : 15.0f;
+        const float snapped = std::round(rotate2DRawAngle_ / step) * step;
+        if (std::fabs(snapped - rotate2DAngle_) > 0.001f) {
+            rotate2DAngle_ = snapped;
+            if (Brush* brush = map_.brushById(rotate2DOriginal_.id)) {
+                if (std::fabs(snapped) < 0.001f) {
+                    *brush = rotate2DOriginal_;
+                } else {
+                    if (!rotate2DHistoryPushed_) {
+                        beginEdit("Rotate brush");
+                        rotate2DHistoryPushed_ = true;
+                    }
+                    *brush = rotate2DOriginal_;
+                    rotateBrush(*brush, rotate2DCenter_, Vec3{0.0f, 0.0f, 1.0f}, snapped);
+                    map_.modified = true;
+                    setStatus("Rotate Z: " + compactNumber(snapped) + " deg",
+                              ToastKind::Success);
+                }
+            }
+        }
+
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            const bool rotated = std::fabs(rotate2DAngle_) > 0.001f;
+            if (!rotated && rotate2DHistoryPushed_ && !undoStack_.empty()) {
+                undoStack_.pop_back();
+                refreshModifiedFlag();
+            }
+            rotate2DActive_ = false;
+            rotate2DHistoryPushed_ = false;
+            if (rotated) {
+                setStatus("Rotated brush #" + std::to_string(rotate2DOriginal_.id) +
+                              " by " + compactNumber(rotate2DAngle_) + " deg around Z.",
+                          ToastKind::Success);
+            }
+            rotate2DAngle_ = 0.0f;
+            rotate2DRawAngle_ = 0.0f;
+        }
+    }
+
     hoveredBrush2D_ = 0;
-    if (contentHovered && !panning2D_ && !boxDragActive_ && !moveActive_) {
+    if (contentHovered && !panning2D_ && !boxDragActive_ && !moveActive_ &&
+        !rotate2DActive_) {
         hoveredBrush2D_ = pickBrush2D(cursorWorld2D_);
     }
 
     if (panning2D_) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-    } else if (moveActive_) {
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-    } else if (contentHovered && tool_ == Tool::Box) {
+    } else if (moveActive_ || rotate2DActive_ ||
+               (contentHovered && (tool_ == Tool::Box || tool_ == Tool::Rotate))) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
 }
@@ -1576,7 +2018,45 @@ void App::draw2D(const ViewportRect& rect, bool hovered) {
                           theme::accentU32, label.c_str());
     }
 
-    if (hovered && !boxDragActive_ && !moveActive_ && !panning2D_) {
+    if (rotate2DActive_) {
+        const ImVec2 center =
+            worldTo2D(Vec2(rotate2DCenter_.x, rotate2DCenter_.y), rect);
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        drawList->AddCircle(center, S(9.0f), theme::accentU32, 24, 1.6f);
+        drawList->AddLine(ImVec2(center.x - S(12.0f), center.y),
+                          ImVec2(center.x + S(12.0f), center.y),
+                          IM_COL32(255, 178, 92, 170), 1.0f);
+        drawList->AddLine(ImVec2(center.x, center.y - S(12.0f)),
+                          ImVec2(center.x, center.y + S(12.0f)),
+                          IM_COL32(255, 178, 92, 170), 1.0f);
+        drawList->AddLine(center, mouse, IM_COL32(255, 178, 92, 210), 1.2f);
+        const std::string label = compactNumber(rotate2DAngle_) + " deg";
+        drawList->AddRectFilled(
+            ImVec2(mouse.x + S(10.0f), mouse.y + S(9.0f)),
+            ImVec2(mouse.x + S(18.0f) + ImGui::CalcTextSize(label.c_str()).x,
+                   mouse.y + S(13.0f) + ImGui::GetTextLineHeight()),
+            IM_COL32(13, 16, 20, 200), S(2.0f));
+        drawList->AddText(ImVec2(mouse.x + S(14.0f), mouse.y + S(11.0f)),
+                          theme::accentU32, label.c_str());
+    } else if (tool_ == Tool::Rotate) {
+        if (const Brush* brush = map_.brushById(selectedBrushId_)) {
+            if (brush->bounds.valid()) {
+                const Vec3 center3 = brush->bounds.center();
+                const ImVec2 center = worldTo2D(Vec2(center3.x, center3.y), rect);
+                drawList->AddCircle(center, S(7.0f), IM_COL32(255, 178, 92, 170), 20,
+                                    1.2f);
+                drawList->AddLine(ImVec2(center.x - S(4.0f), center.y),
+                                  ImVec2(center.x + S(4.0f), center.y),
+                                  IM_COL32(255, 178, 92, 170), 1.0f);
+                drawList->AddLine(ImVec2(center.x, center.y - S(4.0f)),
+                                  ImVec2(center.x, center.y + S(4.0f)),
+                                  IM_COL32(255, 178, 92, 170), 1.0f);
+            }
+        }
+    }
+
+    if (hovered && !boxDragActive_ && !moveActive_ && !rotate2DActive_ &&
+        !panning2D_) {
         const Vec2 snapped = snapPoint(cursorWorld2D_);
         const ImVec2 mouse = ImGui::GetIO().MousePos;
         drawList->AddLine(ImVec2(mouse.x - S(7.0f), mouse.y),
@@ -1663,8 +2143,29 @@ void App::interact3D(const ViewportRect& rect, bool hovered) {
         return;
     }
     const bool contentHovered = hovered && io.MousePos.y > rect.y + S(24.0f);
+    bool consumedClick = false;
 
-    if (contentHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !looking3D_) {
+    if (transformDragActive_) {
+        updateTransformDrag(rect, io.MousePos);
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            finishTransformDrag(false);
+        }
+        consumedClick = true;
+    } else {
+        const bool gizmoTool = tool_ == Tool::Move || tool_ == Tool::Rotate;
+        if (!looking3D_ && gizmoTool && selectedBrushId_ != 0 && contentHovered) {
+            updateTransformHover(rect, io.MousePos);
+        } else {
+            hoveredGizmoAxis_ = -1;
+        }
+        if (!looking3D_ && contentHovered && hoveredGizmoAxis_ >= 0 &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            consumedClick = beginTransformDrag(rect, io.MousePos);
+        }
+    }
+
+    if (contentHovered && !transformDragActive_ &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !looking3D_ && !consumedClick) {
         const FaceHit hit = pickFace(rect, io.MousePos);
         if (hit.hit) {
             selectBrush(hit.brushId, hit.faceIndex);
@@ -1681,7 +2182,8 @@ void App::interact3D(const ViewportRect& rect, bool hovered) {
         }
     }
 
-    if (contentHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+    if (contentHovered && !transformDragActive_ &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         looking3D_ = true;
     }
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
@@ -1718,16 +2220,24 @@ void App::interact3D(const ViewportRect& rect, bool hovered) {
         }
     }
 
-    if (contentHovered && io.MouseWheel != 0.0f && !looking3D_) {
+    if (contentHovered && io.MouseWheel != 0.0f && !looking3D_ &&
+        !transformDragActive_) {
         camera_.position += camera_.forward() *
                             (io.MouseWheel * std::max(flySpeed_ * 0.22f, 32.0f));
     }
 
-    if (contentHovered && !looking3D_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    if (hoveredGizmoAxis_ >= 0 && !looking3D_) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    } else if (transformDragActive_) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+    }
+
+    if (contentHovered && !looking3D_ && !transformDragActive_ && hoveredGizmoAxis_ < 0 &&
+        !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         const FaceHit hit = pickFace(rect, io.MousePos);
         hoveredBrushId_ = hit.hit ? hit.brushId : 0;
         hoveredFace_ = hit.hit ? hit.faceIndex : -1;
-    } else if (!contentHovered) {
+    } else if (!contentHovered || hoveredGizmoAxis_ >= 0) {
         hoveredBrushId_ = 0;
         hoveredFace_ = -1;
     }
@@ -1782,6 +2292,8 @@ void App::draw3DOverlay(const ViewportRect& rect, bool hovered) {
                           IM_COL32(255, 190, 130, 160));
     }
 
+    drawTransformGizmo(drawList, rect);
+
     if (hovered && !looking3D_ && hoveredBrushId_ != 0) {
         if (const Brush* brush = map_.brushById(hoveredBrushId_)) {
             std::string title = "Brush #" + std::to_string(brush->id);
@@ -1826,10 +2338,23 @@ void App::draw3DOverlay(const ViewportRect& rect, bool hovered) {
 
     drawList->PopClipRect();
 
-    const char* info = hovered ? "LMB select   RMB look" : "RMB look   WASD fly";
+    std::string info;
+    if (transformDragActive_) {
+        info = transformRotating_ ? "Release: apply rotation   Esc: cancel"
+                                  : "Release: apply move   Esc: cancel";
+    } else if (tool_ == Tool::Move) {
+        info = selectedBrushId_ != 0
+                   ? "Drag X/Y/Z arrows - snap " + compactNumber(snap_)
+                   : "Select a brush, then drag a gizmo axis";
+    } else if (tool_ == Tool::Rotate) {
+        info = selectedBrushId_ != 0 ? "Drag an axis ring - 15 deg steps (Shift 1)"
+                                     : "Select a brush, then drag a rotation ring";
+    } else {
+        info = hovered ? "LMB select   RMB look" : "RMB look   WASD fly";
+    }
     drawPaneBorder(drawList, rect, hovered);
     drawPaneHeader(drawList, paneMin, ImVec2(paneMax.x, paneMin.y + S(24.0f)),
-                   "3D VIEW", info, true);
+                   "3D VIEW", info.c_str(), true);
 }
 
 AABB App::mapBounds() const {
@@ -1895,6 +2420,457 @@ void App::frameSelection() {
                              : 1.0f;
     camera_.frame(bounds, aspect);
     fitTopView(bounds);
+}
+
+// ---------------------------------------------------------------------------
+// 2D / 3D transform gizmos
+// ---------------------------------------------------------------------------
+
+bool App::projectWorldToScreen(const Vec3& point, const ViewportRect& rect,
+                               ImVec2& screen) const {
+    if (rect.width < 2.0f || rect.height < 2.0f) {
+        return false;
+    }
+    float viewW = 0.0f;
+    const Vec3 viewPoint = transformPoint(camera_.viewMatrix(), point, viewW);
+    float clipW = 0.0f;
+    const Mat4 projection =
+        camera_.projectionMatrix(rect.width / std::max(rect.height, 1.0f));
+    const Vec3 clipPoint = transformPoint(projection, viewPoint, clipW);
+    if (clipW <= 0.0001f || !std::isfinite(clipW)) {
+        return false;
+    }
+    const float ndcX = clipPoint.x / clipW;
+    const float ndcY = clipPoint.y / clipW;
+    if (!std::isfinite(ndcX) || !std::isfinite(ndcY)) {
+        return false;
+    }
+    screen.x = rect.x + (ndcX * 0.5f + 0.5f) * rect.width;
+    screen.y = rect.y + (1.0f - (ndcY * 0.5f + 0.5f)) * rect.height;
+    return true;
+}
+
+Ray App::mouseRay(const ViewportRect& rect, const ImVec2& mouse) const {
+    const Vec2 local(mouse.x - rect.x, mouse.y - rect.y);
+    return camera_.rayThroughViewport(local, Vec2(rect.width, rect.height));
+}
+
+float App::gizmoWorldSize(const Vec3& center) const {
+    const float distanceToCamera = length(center - camera_.position);
+    const float size =
+        std::tan(radians(camera_.fovY) * 0.5f) * distanceToCamera * 0.34f;
+    return clampf(size, 6.0f, 8192.0f);
+}
+
+void App::updateTransformHover(const ViewportRect& rect, const ImVec2& mouse) {
+    hoveredGizmoAxis_ = -1;
+    if (transformDragActive_ || (tool_ != Tool::Move && tool_ != Tool::Rotate)) {
+        return;
+    }
+    const Brush* brush = map_.brushById(selectedBrushId_);
+    if (brush == nullptr || !brush->bounds.valid()) {
+        return;
+    }
+
+    const Vec3 center = brush->bounds.center();
+    const float size = gizmoWorldSize(center);
+    ImVec2 centerScreen;
+    if (!projectWorldToScreen(center, rect, centerScreen)) {
+        return;
+    }
+
+    if (tool_ == Tool::Move) {
+        const float centerRadius = S(9.0f);
+        if (distanceToSegmentSquared(mouse, centerScreen, centerScreen) <=
+            centerRadius * centerRadius) {
+            hoveredGizmoAxis_ = 3;
+            return;
+        }
+        float best = S(7.0f) * S(7.0f);
+        for (int axis = 0; axis < 3; ++axis) {
+            ImVec2 tipScreen;
+            if (!projectWorldToScreen(center + axisDirection(axis) * size, rect,
+                                      tipScreen)) {
+                continue;
+            }
+            const float distance = distanceToSegmentSquared(mouse, centerScreen, tipScreen);
+            if (distance < best) {
+                best = distance;
+                hoveredGizmoAxis_ = axis;
+            }
+        }
+        return;
+    }
+
+    float best = S(7.0f) * S(7.0f);
+    for (int axis = 0; axis < 3; ++axis) {
+        Vec3 u;
+        Vec3 v;
+        axisBasis(axis, u, v);
+        const float radius = size * 0.9f;
+        constexpr int kSegments = 48;
+        bool hasPrevious = false;
+        ImVec2 previous;
+        for (int segment = 0; segment <= kSegments; ++segment) {
+            const float angle =
+                (2.0f * kPi * static_cast<float>(segment)) / static_cast<float>(kSegments);
+            const Vec3 point = center +
+                               (u * std::cos(angle) + v * std::sin(angle)) * radius;
+            ImVec2 screen;
+            if (!projectWorldToScreen(point, rect, screen)) {
+                hasPrevious = false;
+                continue;
+            }
+            if (hasPrevious) {
+                const float distance =
+                    distanceToSegmentSquared(mouse, previous, screen);
+                if (distance < best) {
+                    best = distance;
+                    hoveredGizmoAxis_ = axis;
+                }
+            }
+            previous = screen;
+            hasPrevious = true;
+        }
+    }
+}
+
+bool App::beginTransformDrag(const ViewportRect& rect, const ImVec2& mouse) {
+    Brush* brush = map_.brushById(selectedBrushId_);
+    if (brush == nullptr || !brush->bounds.valid() || hoveredGizmoAxis_ < 0 ||
+        (tool_ != Tool::Move && tool_ != Tool::Rotate)) {
+        return false;
+    }
+
+    transformRotating_ = tool_ == Tool::Rotate;
+    transformAxis_ = hoveredGizmoAxis_;
+    transformOriginal_ = *brush;
+    transformCenter_ = brush->bounds.center();
+    transformGizmoSize_ = gizmoWorldSize(transformCenter_);
+    transformMoveDelta_ = {};
+    transformAngle_ = 0.0f;
+    transformRawAngle_ = 0.0f;
+    transformHistoryPushed_ = false;
+    transformMoved_ = false;
+
+    const Ray ray = mouseRay(rect, mouse);
+    if (transformRotating_) {
+        ImVec2 centerScreen;
+        if (!projectWorldToScreen(transformCenter_, rect, centerScreen)) {
+            return false;
+        }
+        transformLastAngle_ =
+            std::atan2(mouse.y - centerScreen.y, mouse.x - centerScreen.x);
+    } else if (transformAxis_ == 3) {
+        if (!rayPlanePoint(ray, transformCenter_, Vec3{0.0f, 0.0f, 1.0f},
+                           transformStartPoint_)) {
+            return false;
+        }
+    } else {
+        if (!closestLineParameter(ray, transformCenter_,
+                                  axisDirection(transformAxis_),
+                                  transformStartParameter_)) {
+            return false;
+        }
+    }
+
+    transformDragActive_ = true;
+    setStatus(transformRotating_
+                  ? "Rotate: drag around the axis ring. Shift for 1 degree steps."
+                  : "Move: drag an axis arrow or the XY handle. Shift for free snapping.");
+    return true;
+}
+
+void App::updateTransformDrag(const ViewportRect& rect, const ImVec2& mouse) {
+    if (!transformDragActive_) {
+        return;
+    }
+    Brush* brush = map_.brushById(transformOriginal_.id);
+    if (brush == nullptr) {
+        transformDragActive_ = false;
+        return;
+    }
+
+    const ImGuiIO& io = ImGui::GetIO();
+    const Ray ray = mouseRay(rect, mouse);
+
+    if (transformRotating_) {
+        ImVec2 centerScreen;
+        if (!projectWorldToScreen(transformCenter_, rect, centerScreen)) {
+            return;
+        }
+        const float current =
+            std::atan2(mouse.y - centerScreen.y, mouse.x - centerScreen.x);
+        const float delta = shortestAngleDelta(current, transformLastAngle_);
+        transformLastAngle_ = current;
+        transformRawAngle_ += degrees(delta);
+
+        const float step = io.KeyShift ? 1.0f : 15.0f;
+        const float snapped = std::round(transformRawAngle_ / step) * step;
+        if (std::fabs(snapped - transformAngle_) < 0.001f) {
+            return;
+        }
+        transformAngle_ = snapped;
+        if (std::fabs(snapped) < 0.001f) {
+            *brush = transformOriginal_;
+            transformMoved_ = false;
+            return;
+        }
+        if (!transformHistoryPushed_) {
+            beginEdit("Rotate brush");
+            transformHistoryPushed_ = true;
+        }
+        *brush = transformOriginal_;
+        rotateBrush(*brush, transformCenter_, axisDirection(transformAxis_), snapped);
+        transformMoved_ = true;
+        map_.modified = true;
+        setStatus(std::string("Rotate ") + axisName(transformAxis_) + ": " +
+                      compactNumber(snapped) + " deg",
+                  ToastKind::Success);
+        return;
+    }
+
+    Vec3 delta;
+    if (transformAxis_ == 3) {
+        Vec3 point;
+        if (!rayPlanePoint(ray, transformCenter_, Vec3{0.0f, 0.0f, 1.0f}, point)) {
+            return;
+        }
+        const float step = std::max(snap_, 0.01f);
+        delta.x = std::round((point.x - transformStartPoint_.x) / step) * step;
+        delta.y = std::round((point.y - transformStartPoint_.y) / step) * step;
+    } else {
+        float parameter = 0.0f;
+        if (!closestLineParameter(ray, transformCenter_,
+                                  axisDirection(transformAxis_), parameter)) {
+            return;
+        }
+        const float step = io.KeyShift ? 1.0f : std::max(snap_, 0.01f);
+        const float snapped =
+            std::round((parameter - transformStartParameter_) / step) * step;
+        delta = axisDirection(transformAxis_) * snapped;
+    }
+
+    if (std::fabs(delta.x - transformMoveDelta_.x) < 0.001f &&
+        std::fabs(delta.y - transformMoveDelta_.y) < 0.001f &&
+        std::fabs(delta.z - transformMoveDelta_.z) < 0.001f) {
+        return;
+    }
+    transformMoveDelta_ = delta;
+    if (lengthSquared(delta) < 1e-8f) {
+        *brush = transformOriginal_;
+        transformMoved_ = false;
+        return;
+    }
+    if (!transformHistoryPushed_) {
+        beginEdit("Move brush");
+        transformHistoryPushed_ = true;
+    }
+    *brush = transformOriginal_;
+    translateBrush(*brush, delta);
+    transformMoved_ = true;
+    map_.modified = true;
+    setStatus("Move: " + compactNumber(delta.x) + ", " + compactNumber(delta.y) + ", " +
+                  compactNumber(delta.z) + " units",
+              ToastKind::Success);
+}
+
+void App::finishTransformDrag(bool cancel) {
+    if (!transformDragActive_) {
+        return;
+    }
+    const bool wasRotating = transformRotating_;
+    Brush* brush = map_.brushById(transformOriginal_.id);
+
+    const bool changed =
+        transformMoved_ && (wasRotating ? std::fabs(transformAngle_) > 0.001f
+                                        : lengthSquared(transformMoveDelta_) > 1e-8f);
+    if (cancel || !changed) {
+        if (brush != nullptr) {
+            *brush = transformOriginal_;
+        }
+        if (transformHistoryPushed_ && !undoStack_.empty()) {
+            undoStack_.pop_back();
+        }
+        if (cancel) {
+            setStatus("Transform cancelled.");
+        }
+        refreshModifiedFlag();
+    } else if (wasRotating) {
+        setStatus("Rotated brush #" + std::to_string(transformOriginal_.id) + " by " +
+                      compactNumber(transformAngle_) + " deg on " +
+                      axisName(transformAxis_) + ".",
+                  ToastKind::Success);
+    } else {
+        setStatus("Moved brush #" + std::to_string(transformOriginal_.id) + " by " +
+                      compactNumber(transformMoveDelta_.x) + ", " +
+                      compactNumber(transformMoveDelta_.y) + ", " +
+                      compactNumber(transformMoveDelta_.z) + " units.",
+                  ToastKind::Success);
+    }
+
+    transformDragActive_ = false;
+    transformRotating_ = false;
+    transformAxis_ = -1;
+    transformHistoryPushed_ = false;
+    transformMoved_ = false;
+    transformMoveDelta_ = {};
+    transformAngle_ = 0.0f;
+    transformRawAngle_ = 0.0f;
+    hoveredGizmoAxis_ = -1;
+}
+
+void App::drawTransformGizmo(ImDrawList* drawList, const ViewportRect& rect) {
+    if (drawList == nullptr || rect.width < 2.0f || rect.height < 2.0f) {
+        return;
+    }
+    const bool rotating =
+        transformDragActive_ ? transformRotating_ : tool_ == Tool::Rotate;
+    if (!transformDragActive_ && tool_ != Tool::Move && tool_ != Tool::Rotate) {
+        return;
+    }
+    const Brush* brush = map_.brushById(selectedBrushId_);
+    if (brush == nullptr || !brush->bounds.valid()) {
+        return;
+    }
+
+    const Vec3 center = transformDragActive_ ? transformCenter_ : brush->bounds.center();
+    const float size =
+        transformDragActive_ ? transformGizmoSize_ : gizmoWorldSize(center);
+    const int focusAxis = transformDragActive_ ? transformAxis_ : hoveredGizmoAxis_;
+    ImVec2 centerScreen;
+    if (!projectWorldToScreen(center, rect, centerScreen)) {
+        return;
+    }
+
+    if (!rotating) {
+        for (int axis = 0; axis < 3; ++axis) {
+            ImVec2 tip;
+            if (!projectWorldToScreen(center + axisDirection(axis) * size, rect, tip)) {
+                continue;
+            }
+            const ImU32 color = axisColor(axis, axis == focusAxis);
+            drawList->AddLine(centerScreen, tip, color, axis == focusAxis ? 2.4f : 1.7f);
+            const float dx = tip.x - centerScreen.x;
+            const float dy = tip.y - centerScreen.y;
+            const float lengthPixels = std::sqrt(dx * dx + dy * dy);
+            if (lengthPixels > 4.0f) {
+                const float ux = dx / lengthPixels;
+                const float uy = dy / lengthPixels;
+                const ImVec2 base(tip.x - ux * S(9.0f), tip.y - uy * S(9.0f));
+                drawList->AddTriangleFilled(
+                    tip, ImVec2(base.x - uy * S(4.0f), base.y + ux * S(4.0f)),
+                    ImVec2(base.x + uy * S(4.0f), base.y - ux * S(4.0f)), color);
+                const char* label = axisName(axis);
+                drawList->AddText(ImVec2(tip.x + ux * S(6.0f) + S(2.0f),
+                                         tip.y + uy * S(6.0f) - S(7.0f)),
+                                  color, label);
+            }
+        }
+        const ImU32 centerColor = axisColor(3, focusAxis == 3);
+        drawList->AddRectFilled(
+            ImVec2(centerScreen.x - S(5.0f), centerScreen.y - S(5.0f)),
+            ImVec2(centerScreen.x + S(5.0f), centerScreen.y + S(5.0f)), centerColor,
+            S(1.5f));
+        drawList->AddRect(
+            ImVec2(centerScreen.x - S(5.0f), centerScreen.y - S(5.0f)),
+            ImVec2(centerScreen.x + S(5.0f), centerScreen.y + S(5.0f)),
+            IM_COL32(20, 24, 30, 220), S(1.5f));
+    } else {
+        for (int axis = 0; axis < 3; ++axis) {
+            Vec3 u;
+            Vec3 v;
+            axisBasis(axis, u, v);
+            const float radius = size * 0.9f;
+            constexpr int kSegments = 64;
+            std::vector<ImVec2> points;
+            points.reserve(kSegments + 1);
+            for (int segment = 0; segment <= kSegments; ++segment) {
+                const float angle = (2.0f * kPi * static_cast<float>(segment)) /
+                                    static_cast<float>(kSegments);
+                const Vec3 point = center +
+                                   (u * std::cos(angle) + v * std::sin(angle)) * radius;
+                ImVec2 screen;
+                if (!projectWorldToScreen(point, rect, screen)) {
+                    points.clear();
+                    break;
+                }
+                points.push_back(screen);
+            }
+            if (points.size() < 2) {
+                continue;
+            }
+            const ImU32 color = axisColor(axis, axis == focusAxis);
+            drawList->AddPolyline(points.data(), static_cast<int>(points.size()), color,
+                                  ImDrawFlags_Closed, axis == focusAxis ? 2.4f : 1.6f);
+            const ImVec2 labelPoint = points[0];
+            drawList->AddText(ImVec2(labelPoint.x + S(3.0f), labelPoint.y - S(7.0f)),
+                              color, axisName(axis));
+        }
+    }
+
+    if (transformDragActive_) {
+        const std::string label =
+            transformRotating_
+                ? (axisName(transformAxis_) + std::string("  ") +
+                   compactNumber(transformAngle_) + " deg")
+                : ("dX " + compactNumber(transformMoveDelta_.x) + "  dY " +
+                   compactNumber(transformMoveDelta_.y) + "  dZ " +
+                   compactNumber(transformMoveDelta_.z));
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const ImVec2 textSize = ImGui::CalcTextSize(label.c_str());
+        ImVec2 position(mouse.x + S(14.0f), mouse.y + S(14.0f));
+        position.x = std::min(position.x, rect.x + rect.width - textSize.x - S(18.0f));
+        position.y = std::min(position.y, rect.y + rect.height - textSize.y - S(18.0f));
+        drawList->AddRectFilled(
+            ImVec2(position.x - S(6.0f), position.y - S(3.0f)),
+            ImVec2(position.x + textSize.x + S(6.0f), position.y + textSize.y + S(3.0f)),
+            IM_COL32(13, 16, 20, 220), S(3.0f));
+        drawList->AddText(position, theme::accentU32, label.c_str());
+    }
+}
+
+bool App::cancelActiveTransforms() {
+    bool cancelled = false;
+
+    if (boxDragActive_) {
+        boxDragActive_ = false;
+        cancelled = true;
+    }
+    if (moveActive_) {
+        if (Brush* brush = map_.brushById(moveOriginal_.id)) {
+            *brush = moveOriginal_;
+        }
+        if (moveHistoryPushed_ && !undoStack_.empty()) {
+            undoStack_.pop_back();
+        }
+        moveActive_ = false;
+        moveHistoryPushed_ = false;
+        moveDelta_ = Vec2(0.0f, 0.0f);
+        cancelled = true;
+    }
+    if (rotate2DActive_) {
+        if (Brush* brush = map_.brushById(rotate2DOriginal_.id)) {
+            *brush = rotate2DOriginal_;
+        }
+        if (rotate2DHistoryPushed_ && !undoStack_.empty()) {
+            undoStack_.pop_back();
+        }
+        rotate2DActive_ = false;
+        rotate2DHistoryPushed_ = false;
+        rotate2DAngle_ = 0.0f;
+        rotate2DRawAngle_ = 0.0f;
+        cancelled = true;
+    }
+    if (transformDragActive_) {
+        finishTransformDrag(true);
+        cancelled = true;
+    }
+    hoveredGizmoAxis_ = -1;
+    if (cancelled) {
+        refreshModifiedFlag();
+    }
+    return cancelled;
 }
 
 void App::drawTextureBrowser(float height) {
@@ -2156,6 +3132,13 @@ void App::drawPropertiesPanel(float height) {
         ImGui::EndGroup();
 
         ImGui::Dummy(ImVec2(0.0f, S(2.0f)));
+        if (accentButton("Apply Active Texture", ImVec2(-FLT_MIN, 0.0f))) {
+            applyActiveTexture(selectedFace_ < 0);
+        }
+        tooltipText("Apply the active texture to the selected face, or to the whole brush "
+                    "when All faces is selected (Ctrl+T).");
+
+        ImGui::Dummy(ImVec2(0.0f, S(2.0f)));
         const float buttonWidth = (ImGui::GetContentRegionAvail().x - S(12.0f)) / 3.0f;
         if (ImGui::Button("Fit", ImVec2(buttonWidth, 0.0f))) {
             fitSelectedFaces(selectedFace_ < 0);
@@ -2163,6 +3146,7 @@ void App::drawPropertiesPanel(float height) {
         tooltipText("Cover the selected face (or the brush) with its texture.");
         ImGui::SameLine();
         if (ImGui::Button("Reset UV", ImVec2(buttonWidth, 0.0f))) {
+            beginEdit("Reset texture alignment");
             int resetCount = 0;
             if (selectedFace_ >= 0 &&
                 selectedFace_ < static_cast<int>(brush->faces.size())) {
@@ -2187,12 +3171,6 @@ void App::drawPropertiesPanel(float height) {
         }
         tooltipText("Remove the texture from the face or the whole brush.");
 
-        if (accentButton("Apply Active Texture", ImVec2(-FLT_MIN, 0.0f))) {
-            applyActiveTexture(selectedFace_ < 0);
-        }
-        tooltipText("Apply the active texture to the selected face, or to the whole brush "
-                    "when All faces is selected (Ctrl+T).");
-
         if (face != nullptr) {
             ImGui::Dummy(ImVec2(0.0f, S(3.0f)));
             ImGui::TextDisabled("UV MAPPING");
@@ -2209,6 +3187,9 @@ void App::drawPropertiesPanel(float height) {
                     ImGui::TextDisabled("%s", label);
                     ImGui::SetNextItemWidth(-FLT_MIN);
                     changed |= ImGui::DragFloat(id, value, speed, minimum, maximum, format);
+                    if (ImGui::IsItemActivated()) {
+                        beginEdit("Edit texture mapping");
+                    }
                 };
 
                 ImGui::TableNextRow();
@@ -2402,8 +3383,11 @@ void App::drawModals() {
         ImGui::BulletText("Ctrl+O   Open map");
         ImGui::BulletText("Ctrl+S   Save       Ctrl+Shift+S   Save as");
         ImGui::BulletText("Ctrl+I   Import textures");
+        ImGui::BulletText("F12   Save a screenshot of the window");
         ImGui::SeparatorText("Editing");
         ImGui::BulletText("V   Select tool        B   Box tool");
+        ImGui::BulletText("M   Move tool          R   Rotate tool");
+        ImGui::BulletText("Ctrl+Z   Undo          Ctrl+Y / Ctrl+Shift+Z   Redo");
         ImGui::BulletText("Ctrl+T   Apply active texture");
         ImGui::BulletText("Ctrl+D   Duplicate       Del   Delete brush");
         ImGui::BulletText("Esc   Cancel drag / deselect");
@@ -2411,11 +3395,14 @@ void App::drawModals() {
         ImGui::BulletText("Middle or right drag: pan     Alt+left drag: pan");
         ImGui::BulletText("Mouse wheel: zoom at cursor");
         ImGui::BulletText("Box tool: left drag to create a brush");
-        ImGui::BulletText("Select tool: left drag a brush to move it on the grid");
+        ImGui::BulletText("Select or Move tool: left drag a brush to move it on the grid");
+        ImGui::BulletText("Rotate tool: drag around a brush to rotate it around Z (15 deg)");
         ImGui::SeparatorText("3D view");
         ImGui::BulletText("Right mouse: look around");
         ImGui::BulletText("W/A/S/D: fly     Q/E: down/up     Shift: faster");
         ImGui::BulletText("Mouse wheel: dolly     Left click: select a face");
+        ImGui::BulletText("Move tool: drag X/Y/Z arrows or the center XY handle");
+        ImGui::BulletText("Rotate tool: drag an axis ring (15 deg, Shift = 1 deg)");
         ImGui::BulletText("F: frame selection     Home: frame all");
         ImGui::SeparatorText("Texture workflow");
         ImGui::BulletText("Import PNG files, pick a texture, then drag a box.");
@@ -2446,7 +3433,7 @@ void App::drawModals() {
         ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
         ImGui::TextUnformatted("Create boxes, apply textures, and save Valve 220 .map files.");
         ImGui::TextDisabled("Textures: %s", TextureLibrary::supportedExtensionList().c_str());
-        ImGui::TextDisabled("Built with Dear ImGui, stb_image and OpenGL.");
+        ImGui::TextDisabled("Built with Dear ImGui, stb_image, stb_image_write and OpenGL.");
         ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
         if (accentButton("Close", ImVec2(S(100.0f), 0.0f))) {
             ImGui::CloseCurrentPopup();

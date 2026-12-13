@@ -10,6 +10,7 @@
 #include <vector>
 
 struct ImVec2;
+struct ImDrawList;
 
 namespace px {
 
@@ -37,8 +38,14 @@ public:
     void queueDroppedFiles(const std::vector<std::filesystem::path>& files);
     std::wstring windowTitle() const;
 
+    // Screenshot capture is performed by the window layer after the frame has
+    // been rendered into the OpenGL back buffer, but before SwapBuffers.
+    bool screenshotReady() const { return screenshotReady_; }
+    const std::filesystem::path& screenshotPath() const { return screenshotPath_; }
+    void finishScreenshot(bool saved, const std::string& error);
+
 private:
-    enum class Tool { Select, Box };
+    enum class Tool { Select, Box, Move, Rotate };
     enum class PendingAction { None, NewMap, OpenMap, Quit };
     enum class ToastKind { Info, Success, Error };
 
@@ -48,6 +55,13 @@ private:
         int faceIndex = -1;
         float distance = 0.0f;
         Vec3 position;
+    };
+
+    struct HistoryEntry {
+        MapDocument document;
+        int selectedBrushId = 0;
+        int selectedFace = -1;
+        std::string label;
     };
 
     // Layout and frame helpers
@@ -80,6 +94,27 @@ private:
     void clearSelection();
     void validateSelectedFace();
 
+    // Undo / redo
+    void beginEdit(const std::string& label);
+    void undo();
+    void redo();
+    bool canUndo() const { return !undoStack_.empty(); }
+    bool canRedo() const { return !redoStack_.empty(); }
+    void resetHistory();
+    void refreshModifiedFlag();
+
+    // 2D / 3D transform gizmos
+    bool projectWorldToScreen(const Vec3& point, const ViewportRect& rect,
+                              ImVec2& screen) const;
+    Ray mouseRay(const ViewportRect& rect, const ImVec2& mouse) const;
+    void updateTransformHover(const ViewportRect& rect, const ImVec2& mouse);
+    bool beginTransformDrag(const ViewportRect& rect, const ImVec2& mouse);
+    void updateTransformDrag(const ViewportRect& rect, const ImVec2& mouse);
+    void finishTransformDrag(bool cancel);
+    void drawTransformGizmo(ImDrawList* drawList, const ViewportRect& rect);
+    bool cancelActiveTransforms();
+    float gizmoWorldSize(const Vec3& center) const;
+
     // File operations
     void requestAction(PendingAction action);
     void executeAction(PendingAction action);
@@ -105,6 +140,11 @@ private:
     Vec2 snapPoint(const Vec2& point) const;
     int textureCount() const;
 
+    // Screenshots
+    void requestScreenshot();
+    std::filesystem::path makeScreenshotPath() const;
+    std::filesystem::path screenshotsFolder() const;
+
     // Notifications
     void setStatus(const std::string& text, ToastKind kind = ToastKind::Info);
     void showError(const std::string& title, const std::string& message);
@@ -118,6 +158,11 @@ private:
     TextureLibrary textures_;
     Renderer renderer_;
     Camera camera_;
+
+    std::vector<HistoryEntry> undoStack_;
+    std::vector<HistoryEntry> redoStack_;
+    std::string savedMapText_;
+    bool savedStateValid_ = false;
 
     int selectedBrushId_ = 0;
     int selectedFace_ = -1;
@@ -157,9 +202,36 @@ private:
     Vec2 moveStartSnapped_;
     Vec2 moveDelta_;
     Brush moveOriginal_;
+    bool moveHistoryPushed_ = false;
     bool cursorIn2D_ = false;
     Vec2 cursorWorld2D_;
     bool cursorIn3D_ = false;
+
+    // 2D rotation around the Z axis.
+    bool rotate2DActive_ = false;
+    Brush rotate2DOriginal_;
+    Vec3 rotate2DCenter_;
+    float rotate2DLastAngle_ = 0.0f;
+    float rotate2DRawAngle_ = 0.0f;
+    float rotate2DAngle_ = 0.0f;
+    bool rotate2DHistoryPushed_ = false;
+
+    // 3D transform gizmo.
+    int hoveredGizmoAxis_ = -1; // 0=X, 1=Y, 2=Z, 3=XY center handle
+    bool transformDragActive_ = false;
+    bool transformRotating_ = false;
+    int transformAxis_ = -1;
+    Brush transformOriginal_;
+    Vec3 transformCenter_;
+    Vec3 transformStartPoint_;
+    float transformStartParameter_ = 0.0f;
+    float transformRawAngle_ = 0.0f;
+    float transformAngle_ = 0.0f;
+    float transformLastAngle_ = 0.0f;
+    Vec3 transformMoveDelta_;
+    float transformGizmoSize_ = 32.0f;
+    bool transformHistoryPushed_ = false;
+    bool transformMoved_ = false;
 
     // 3D view
     bool looking3D_ = false;
@@ -168,6 +240,13 @@ private:
     // Status line
     std::string statusText_ = "Ready";
     ToastKind statusKind_ = ToastKind::Info;
+
+    // Screenshot scheduling. A short delay lets the UI settle on the final
+    // layout before the back buffer is read.
+    std::filesystem::path screenshotPath_;
+    bool screenshotPending_ = false;
+    bool screenshotReady_ = false;
+    float screenshotDelay_ = 0.0f;
     
     // Modal / dialog state
     PendingAction pendingAction_ = PendingAction::None;

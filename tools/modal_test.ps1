@@ -92,7 +92,7 @@ $script:hwnd = $process.MainWindowHandle
 [PickaxeModalInput]::SetForegroundWindow($hwnd) | Out-Null
 Start-Sleep -Milliseconds 1800
 
-Click 397 47
+Click 516 47
 Start-Sleep -Milliseconds 250
 Drag 600 210 660 250
 KeyCombo 0x11 0x4E

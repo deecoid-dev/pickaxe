@@ -73,7 +73,7 @@ $script:hwnd = $process.MainWindowHandle
 [PickaxeSaveInput]::SetForegroundWindow($hwnd) | Out-Null
 Start-Sleep -Milliseconds 1800
 
-Click 397 47
+Click 516 47
 Start-Sleep -Milliseconds 250
 Drag 600 220 660 260
 

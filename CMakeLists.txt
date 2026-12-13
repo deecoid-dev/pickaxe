@@ -50,6 +50,7 @@ add_executable(Pickaxe WIN32
     src/texture.cpp
     src/camera.cpp
     src/theme.cpp
+    src/screenshot.cpp
 )
 
 target_include_directories(Pickaxe PRIVATE src vendor)

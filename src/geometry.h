@@ -82,6 +82,10 @@ struct Mat4 {
 Mat4 perspectiveMatrix(float fovYDegrees, float aspect, float nearPlane, float farPlane);
 Mat4 lookAtMatrix(const Vec3& eye, const Vec3& target, const Vec3& up);
 
+// Applies a column-major 4x4 matrix to a 3D point. outW receives the
+// homogeneous w component so callers can reject points behind the camera.
+Vec3 transformPoint(const Mat4& matrix, const Vec3& point, float& outW);
+
 struct Plane {
     Vec3 normal{0.0f, 0.0f, 1.0f};
     float dist = 0.0f;

@@ -102,7 +102,7 @@ $script:hwnd = $process.MainWindowHandle
 Start-Sleep -Milliseconds 1800
 
 # Select the Box tool.
-Click 397 47
+Click 516 47
 Start-Sleep -Milliseconds 300
 
 # Drag a new 80x60 box in the Top view.

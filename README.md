@@ -14,8 +14,14 @@ Valve 220 `.map` files without digging through a wall of unrelated options.
 - **Brush creation** - pick the Box tool (`B`), drag a footprint in the Top
   view, and Pickaxe creates a six-sided brush at the configured base Z/height.
 - **Selection and editing** - click a brush in the Top view or a face in the
-  textured 3D view. Move brushes on the grid, duplicate (`Ctrl+D`), delete
-  (`Delete`), or frame them (`F`).
+  textured 3D view. Move brushes on the grid with the Select or Move tool,
+  rotate them in place, duplicate (`Ctrl+D`), delete (`Delete`), or frame them
+  (`F`).
+- **Undo and redo** - every geometry, texture and UV edit is reversible with
+  `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z`.
+- **Transform gizmos** - the Move tool (`M`) shows X/Y/Z arrows and an XY
+  handle in the 3D view; the Rotate tool (`R`) shows axis rings. Both snap to
+  the grid, and rotation uses 15 degree steps (`Shift` for finer control).
 - **Texture workflow** - import images (`Ctrl+I`, `File > Import Textures`, or
   drag-and-drop), click a texture, then apply it to a selected face or the
   whole brush (`Ctrl+T`). Fit, reset UV, or make a selection bare.
@@ -68,10 +74,11 @@ Run it with the demo map:
 | --- | --- |
 | New / open / save map | `Ctrl+N`, `Ctrl+O`, `Ctrl+S` |
 | Save as | `Ctrl+Shift+S` |
+| Undo / redo | `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` |
 | Import textures | `Ctrl+I` |
 | Apply active texture | `Ctrl+T` |
 | Duplicate / delete brush | `Ctrl+D`, `Delete` |
-| Select / Box tool | `V`, `B` |
+| Select / Box / Move / Rotate tool | `V`, `B`, `M`, `R` |
 | Frame selection / frame all | `F`, `Home` |
 | Cancel drag or deselect | `Esc` |
 
@@ -80,7 +87,9 @@ Top view:
 - Middle-drag, right-drag or `Alt`+left-drag pans.
 - Mouse wheel zooms around the cursor.
 - With the Box tool, left-drag creates a brush.
-- With the Select tool, left-drag moves a brush on the grid.
+- With the Select or Move tool, left-drag moves a brush on the grid.
+- With the Rotate tool, drag around a brush to rotate it around Z in 15 degree
+  steps (`Shift` uses 1 degree steps).
 
 3D view:
 
@@ -88,6 +97,8 @@ Top view:
 - `W/A/S/D` flies, `Q/E` moves down/up, `Shift` flies faster.
 - Mouse wheel dollies forward/back.
 - Left click selects the brush face under the cursor.
+- With the Move tool, drag an X/Y/Z arrow or the center XY handle.
+- With the Rotate tool, drag one of the axis rings.
 
 The full cheat sheet is available in `Help > Controls`.
 
@@ -140,10 +151,16 @@ development:
 - `save_test.ps1` edits a temporary copy of the demo map, saves it, and checks
   the resulting `.map`.
 - `modal_test.ps1` verifies the unsaved-changes confirmation flow.
+- `transform_test.ps1` moves and rotates a brush with the 3D gizmos, then
+  verifies undo/redo by comparing saved `.map` snapshots.
+- `history_test.ps1` creates, textures and deletes a brush, then checks undo,
+  redo and Escape cancellation against saved `.map` snapshots.
+- `hero_shot.ps1` regenerates `docs/screenshot.png`.
 
 ## Known limitations
 
-- No undo/redo yet.
+- Undo history is snapshot-based and limited to 96 edits. Each entry stores a
+  copy of the document, so very large maps use more memory while editing.
 - Entity creation/editing is not exposed in the UI; existing entities and their
   key/value pairs are preserved on load/save.
 - Convex brush geometry is assumed. Invalid brushes are ignored by picking and

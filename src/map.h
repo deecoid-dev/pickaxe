@@ -98,6 +98,7 @@ void offsetTextureToBrushCenter(Face& face, const Vec3& center);
 Brush makeBoxBrush(const Vec3& minimum, const Vec3& maximum, int entityId,
                    const std::string& texture);
 void translateBrush(Brush& brush, const Vec3& offset);
+void rotateBrush(Brush& brush, const Vec3& center, const Vec3& axis, float degrees);
 std::string faceNormalLabel(const Face& face);
 
 // .map I/O -------------------------------------------------------------------

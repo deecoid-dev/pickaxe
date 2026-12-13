@@ -163,6 +163,50 @@ void testRayPick() {
     check(std::fabs(closest - 168.0f) < 0.1f, "ray hits top plane");
 }
 
+void testRotateBrush() {
+    Brush box = makeBoxBrush({0, 0, 0}, {128, 64, 32}, 1, "brick01");
+    check(box.valid, "rotate test box is valid");
+    if (box.faces.size() < 3 || box.faces[2].polygon.empty()) {
+        check(false, "rotate test face polygon exists");
+        return;
+    }
+
+    Face& face = box.faces[2];
+    face.uScale = 2.0f;
+    face.vScale = 3.0f;
+    face.uOffset = 8.0f;
+    face.vOffset = -4.0f;
+    face.rotation = 10.0f;
+
+    const Vec3 center = box.bounds.center();
+    const Vec3 sample = face.polygon[0];
+    const Vec2 before = face.textureCoord(sample, 64, 64);
+
+    rotateBrush(box, center, {0.0f, 0.0f, 1.0f}, 90.0f);
+    check(box.valid, "rotated box is valid");
+    check(box.faces.size() == 6, "rotated box keeps six faces");
+
+    const Vec3 rotatedSample(center.x - (sample.y - center.y),
+                             center.y + (sample.x - center.x), sample.z);
+    const Vec2 after = box.faces[2].textureCoord(rotatedSample, 64, 64);
+    check(std::fabs(after.x - before.x) < 0.0005f &&
+              std::fabs(after.y - before.y) < 0.0005f,
+          "rotation keeps texture coordinates anchored to the brush");
+
+    const Vec3 size = box.bounds.size();
+    check(std::fabs(size.x - 64.0f) < 0.01f && std::fabs(size.y - 128.0f) < 0.01f &&
+              std::fabs(size.z - 32.0f) < 0.01f,
+          "rotation swaps the footprint dimensions");
+    check(length(box.bounds.center() - center) < 0.01f,
+          "rotation keeps the brush centered");
+
+    rotateBrush(box, center, {0.0f, 0.0f, 1.0f}, -90.0f);
+    const Vec3 returned = box.bounds.size();
+    check(std::fabs(returned.x - 128.0f) < 0.01f &&
+              std::fabs(returned.y - 64.0f) < 0.01f,
+          "reverse rotation restores the footprint");
+}
+
 } // namespace
 
 int main() {
@@ -171,6 +215,7 @@ int main() {
     testValveAxesRoundTrip();
     testBadMap();
     testRayPick();
+    testRotateBrush();
 
     if (g_failures == 0) {
         std::printf("All map tests passed.\n");

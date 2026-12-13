@@ -1,5 +1,6 @@
 #include "app.h"
 #include "platform.h"
+#include "screenshot.h"
 #include "theme.h"
 
 #include "imgui.h"
@@ -320,6 +321,12 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
 
         app.renderScene();
         ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+        if (app.screenshotReady()) {
+            std::string screenshotError;
+            const bool saved = px::captureFramebufferToPng(
+                app.screenshotPath(), clientWidth, clientHeight, screenshotError);
+            app.finishScreenshot(saved, screenshotError);
+        }
         SwapBuffers(glContext.deviceContext);
 
         const std::wstring title = app.windowTitle();

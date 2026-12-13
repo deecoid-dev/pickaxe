@@ -253,6 +253,16 @@ build CMakeFiles/Pickaxe.dir/src/theme.cpp.obj: CXX_COMPILER__Pickaxe_unscanned_
   OBJECT_FILE_DIR = CMakeFiles\Pickaxe.dir\src
   TARGET_SUPPORT_DIR = CMakeFiles\Pickaxe.dir
 
+build CMakeFiles/Pickaxe.dir/src/screenshot.cpp.obj: CXX_COMPILER__Pickaxe_unscanned_Debug C$:/Users/deecoid/Desktop/pickaxe/src/screenshot.cpp || cmake_object_order_depends_target_Pickaxe
+  CONFIG = Debug
+  DEFINES = -DNOMINMAX -DUNICODE -DWIN32_LEAN_AND_MEAN -D_UNICODE -D_WIN32_WINNT=0x0A00
+  DEP_FILE = CMakeFiles\Pickaxe.dir\src\screenshot.cpp.obj.d
+  FLAGS = -g -std=c++20 -Wall -Wextra -Wno-unused-parameter
+  INCLUDES = -IC:/Users/deecoid/Desktop/pickaxe/src -IC:/Users/deecoid/Desktop/pickaxe/vendor -IC:/Users/deecoid/Desktop/pickaxe/vendor/imgui -IC:/Users/deecoid/Desktop/pickaxe/vendor/imgui/backends
+  OBJECT_DIR = CMakeFiles\Pickaxe.dir
+  OBJECT_FILE_DIR = CMakeFiles\Pickaxe.dir\src
+  TARGET_SUPPORT_DIR = CMakeFiles\Pickaxe.dir
+
 
 # =============================================================================
 # Link build statements for EXECUTABLE target Pickaxe
@@ -261,7 +271,7 @@ build CMakeFiles/Pickaxe.dir/src/theme.cpp.obj: CXX_COMPILER__Pickaxe_unscanned_
 #############################################
 # Link the executable Pickaxe.exe
 
-build Pickaxe.exe: CXX_EXECUTABLE_LINKER__Pickaxe_Debug CMakeFiles/Pickaxe.dir/src/main.cpp.obj CMakeFiles/Pickaxe.dir/src/platform.cpp.obj CMakeFiles/Pickaxe.dir/src/app.cpp.obj CMakeFiles/Pickaxe.dir/src/renderer.cpp.obj CMakeFiles/Pickaxe.dir/src/texture.cpp.obj CMakeFiles/Pickaxe.dir/src/camera.cpp.obj CMakeFiles/Pickaxe.dir/src/theme.cpp.obj | libpickaxe_core.a libimgui.a || libimgui.a libpickaxe_core.a
+build Pickaxe.exe: CXX_EXECUTABLE_LINKER__Pickaxe_Debug CMakeFiles/Pickaxe.dir/src/main.cpp.obj CMakeFiles/Pickaxe.dir/src/platform.cpp.obj CMakeFiles/Pickaxe.dir/src/app.cpp.obj CMakeFiles/Pickaxe.dir/src/renderer.cpp.obj CMakeFiles/Pickaxe.dir/src/texture.cpp.obj CMakeFiles/Pickaxe.dir/src/camera.cpp.obj CMakeFiles/Pickaxe.dir/src/theme.cpp.obj CMakeFiles/Pickaxe.dir/src/screenshot.cpp.obj | libpickaxe_core.a libimgui.a || libimgui.a libpickaxe_core.a
   CONFIG = Debug
   FLAGS = -g
   LINK_FLAGS = -mwindows -static -static-libgcc -static-libstdc++
