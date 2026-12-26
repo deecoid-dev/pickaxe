@@ -61,6 +61,7 @@ private:
         MapDocument document;
         int selectedBrushId = 0;
         int selectedFace = -1;
+        int selectedEntityId = 0;
         std::string label;
     };
 
@@ -78,6 +79,7 @@ private:
     void draw3DOverlay(const ViewportRect& rect, bool hovered);
     void drawStatusBar(float y, float height, float windowWidth);
     void drawModals();
+    void drawSpawnEntityModal(const ImVec2& center);
     void drawTextureBrowser(float height);
     void drawPropertiesPanel(float height);
 
@@ -86,6 +88,11 @@ private:
     void createBox(const Vec3& minimum, const Vec3& maximum);
     void duplicateSelectedBrush();
     void deleteSelectedBrush();
+    void deleteSelection();
+    void openSpawnEntityDialog();
+    bool spawnEntityFromDialog();
+    void selectEntity(int entityId);
+    bool isPointEntity(const Entity& entity) const;
     void applyActiveTexture(bool allFaces);
     void setSelectionBare(bool allFaces);
     void fitSelectedFaces(bool allFaces);
@@ -135,6 +142,8 @@ private:
     void fitTopView(const AABB& bounds);
     FaceHit pickFace(const ViewportRect& rect, const ImVec2& mouse) const;
     int pickBrush2D(const Vec2& worldPoint) const;
+    int pickEntity2D(const Vec2& worldPoint) const;
+    int pickEntity3D(const ViewportRect& rect, const ImVec2& mouse, float maxDistance) const;
     ImVec2 worldTo2D(const Vec2& point, const ViewportRect& rect) const;
     Vec2 screenTo2D(const ImVec2& screen, const ViewportRect& rect) const;
     Vec2 snapPoint(const Vec2& point) const;
@@ -166,9 +175,12 @@ private:
 
     int selectedBrushId_ = 0;
     int selectedFace_ = -1;
+    int selectedEntityId_ = 0;
     int hoveredBrushId_ = 0;
     int hoveredFace_ = -1;
     int hoveredBrush2D_ = 0;
+    int hoveredEntityId_ = 0;
+    int hoveredEntity2D_ = 0;
 
     Tool tool_ = Tool::Select;
     float snap_ = 16.0f;
@@ -257,6 +269,18 @@ private:
     std::string errorTitle_;
     std::string errorMessage_;
     std::string lastSaveError_;
+
+    // Entity spawning and editing
+    bool spawnEntityPopupRequest_ = false;
+    bool spawnEntityPopupOpen_ = false;
+    bool spawnEntityFocusPending_ = false;
+    char spawnClassName_[128] = {};
+    float spawnOrigin_[3] = {0.0f, 0.0f, 0.0f};
+    std::string spawnEntityError_;
+    int entityEditId_ = 0;
+    char entityClassnameEdit_[128] = {};
+    float entityOriginEdit_[3] = {0.0f, 0.0f, 0.0f};
+    bool entityEditHistoryPushed_ = false;
 
     std::vector<std::filesystem::path> pendingDroppedFiles_;
     bool wantsQuit_ = false;

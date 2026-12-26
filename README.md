@@ -29,6 +29,10 @@ Valve 220 `.map` files without digging through a wall of unrelated options.
   recursively at startup, and resolved case-insensitively by texture stem.
   PNG is the primary format; the loader also accepts JPG, TGA, BMP, GIF, PSD,
   HDR and PNM through stb_image.
+- **Entity spawning** - press `Ctrl+E` (or `Tools > Spawn Entity`) to spawn a
+  point entity anywhere. Type any class name manually or pick a template from
+  Half-Life 1, Quake or Half-Life 2; entity markers are visible in both views,
+  can be selected, moved by editing their origin, renamed or deleted.
 - **Map I/O** - reads Valve 220 and classic Quake side syntax and always writes
   Valve 220. Entities and key/value pairs are preserved.
 - **Dual viewport** - a quick Top (2D) view for geometry plus a textured 3D
@@ -77,7 +81,8 @@ Run it with the demo map:
 | Undo / redo | `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z` |
 | Import textures | `Ctrl+I` |
 | Apply active texture | `Ctrl+T` |
-| Duplicate / delete brush | `Ctrl+D`, `Delete` |
+| Spawn entity by class name | `Ctrl+E` |
+| Duplicate brush / delete selection | `Ctrl+D`, `Delete` |
 | Select / Box / Move / Rotate tool | `V`, `B`, `M`, `R` |
 | Frame selection / frame all | `F`, `Home` |
 | Cancel drag or deselect | `Esc` |
@@ -114,6 +119,9 @@ The full cheat sheet is available in `Help > Controls`.
   `textures/brick01`.
 - Unknown face textures display the built-in magenta **Missing** texture. The
   **Bare** texture is used for untextured faces.
+- Point entities are stored as normal `.map` entities with `classname` and
+  `origin` properties. Templates only fill the class name field; any class name
+  can be entered by hand.
 - The texture library lives next to the executable (`textures/`), so the editor
   can be moved as a folder together with its assets.
 
@@ -161,7 +169,9 @@ development:
 
 - Undo history is snapshot-based and limited to 96 edits. Each entry stores a
   copy of the document, so very large maps use more memory while editing.
-- Entity creation/editing is not exposed in the UI; existing entities and their
+- Entity support is focused on point entities: you can spawn, select, rename,
+  change the origin of and delete them. Brush entities, arbitrary property
+  editing and entity movement gizmos are not exposed in the UI yet; existing
   key/value pairs are preserved on load/save.
 - Convex brush geometry is assumed. Invalid brushes are ignored by picking and
   rendering.

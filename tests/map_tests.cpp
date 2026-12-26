@@ -64,6 +64,67 @@ void testBoxAndRoundTrip() {
     }
 }
 
+void testEntitySpawnAndRoundTrip() {
+    MapDocument document;
+    document.newDocument();
+    const int worldId = document.worldEntityId();
+
+    Entity spawn;
+    spawn.setProperty("classname", "info_player_start");
+    setEntityOrigin(spawn, Vec3{16.0f, -32.0f, 40.0f});
+    Entity& added = document.addEntity(std::move(spawn));
+    const int spawnId = added.id;
+    check(spawnId != worldId, "spawned entity gets a new id");
+    check(document.entities.size() == 2, "document has a spawned entity");
+    check(!document.entityHasBrushes(spawnId), "spawned point entity has no brushes");
+
+    Vec3 origin;
+    const Entity* stored = document.entityById(spawnId);
+    check(stored != nullptr, "spawned entity can be found by id");
+    check(stored != nullptr && parseEntityOrigin(*stored, origin),
+          "spawned entity has a parseable origin");
+    check(std::fabs(origin.x - 16.0f) < 0.001f && std::fabs(origin.y + 32.0f) < 0.001f &&
+              std::fabs(origin.z - 40.0f) < 0.001f,
+          "spawned entity origin matches");
+
+    const std::string text = saveMapToString(document);
+    check(text.find("\"classname\" \"info_player_start\"") != std::string::npos,
+          "spawned classname is written");
+    check(text.find("\"origin\" \"16 -32 40\"") != std::string::npos,
+          "spawned origin is written");
+
+    MapParseResult loaded = parseMapText(text);
+    check(loaded.ok, "map with spawned entity parses again");
+    if (loaded.ok) {
+        check(loaded.document.entities.size() == 2, "roundtrip entity count with spawn");
+        bool found = false;
+        for (const Entity& entity : loaded.document.entities) {
+            Vec3 loadedOrigin;
+            if (entity.classname() == "info_player_start" &&
+                parseEntityOrigin(entity, loadedOrigin) &&
+                std::fabs(loadedOrigin.x - 16.0f) < 0.001f &&
+                std::fabs(loadedOrigin.y + 32.0f) < 0.001f &&
+                std::fabs(loadedOrigin.z - 40.0f) < 0.001f) {
+                found = true;
+            }
+        }
+        check(found, "roundtrip preserves spawned classname and origin");
+    }
+
+    Brush attached = makeBoxBrush({0.0f, 0.0f, 0.0f}, {32.0f, 32.0f, 32.0f}, 1, "stone");
+    document.addBrush(std::move(attached), spawnId);
+    check(document.entityHasBrushes(spawnId), "entityHasBrushes detects attached brushes");
+    check(!document.removeEntity(worldId), "worldspawn cannot be removed");
+    check(document.removeEntity(spawnId), "spawned entity can be removed");
+    check(document.entities.size() == 1, "removing a spawned entity updates entity count");
+    check(document.brushes.empty(), "removing an entity also removes its brushes");
+
+    Entity broken;
+    broken.setProperty("classname", "light");
+    broken.setProperty("origin", "1 2");
+    check(!parseEntityOrigin(broken, origin), "malformed origin is rejected");
+}
+
 void testStandardQuakeInput() {
     Brush box = makeBoxBrush({-64, -32, 0}, {64, 32, 64}, 1, "stone");
     check(box.valid, "standard test box is valid");
@@ -211,6 +272,7 @@ void testRotateBrush() {
 
 int main() {
     testBoxAndRoundTrip();
+    testEntitySpawnAndRoundTrip();
     testStandardQuakeInput();
     testValveAxesRoundTrip();
     testBadMap();

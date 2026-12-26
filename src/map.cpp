@@ -588,6 +588,32 @@ void Entity::setProperty(std::string key, std::string value) {
     properties.emplace_back(std::move(key), std::move(value));
 }
 
+bool parseEntityOrigin(const Entity& entity, Vec3& origin) {
+    const std::string* text = entity.findProperty("origin");
+    if (text == nullptr) {
+        return false;
+    }
+    std::istringstream input(*text);
+    input.imbue(std::locale::classic());
+    Vec3 parsed;
+    if (!(input >> parsed.x >> parsed.y >> parsed.z)) {
+        return false;
+    }
+    std::string trailing;
+    if (input >> trailing) {
+        return false;
+    }
+    if (!isFinite(parsed)) {
+        return false;
+    }
+    origin = parsed;
+    return true;
+}
+
+void setEntityOrigin(Entity& entity, const Vec3& origin) {
+    entity.setProperty("origin", formatVec3(origin));
+}
+
 Face makeFaceFromPoints(const Vec3& p0, const Vec3& p1, const Vec3& p2, std::string texture) {
     Face face;
     face.p0 = p0;
@@ -1034,6 +1060,30 @@ bool MapDocument::removeBrush(int id) {
         return false;
     }
     brushes.erase(it);
+    return true;
+}
+
+bool MapDocument::entityHasBrushes(int entityId) const {
+    return std::any_of(brushes.begin(), brushes.end(),
+                       [entityId](const Brush& brush) { return brush.entityId == entityId; });
+}
+
+Entity& MapDocument::addEntity(Entity entity) {
+    entity.id = nextEntityId++;
+    entities.push_back(std::move(entity));
+    return entities.back();
+}
+
+bool MapDocument::removeEntity(int id) {
+    const auto it = std::find_if(entities.begin(), entities.end(),
+                                 [id](const Entity& entity) { return entity.id == id; });
+    if (it == entities.end() || iequals(it->classname(), "worldspawn")) {
+        return false;
+    }
+    entities.erase(it);
+    brushes.erase(std::remove_if(brushes.begin(), brushes.end(),
+                                 [id](const Brush& brush) { return brush.entityId == id; }),
+                  brushes.end());
     return true;
 }
 

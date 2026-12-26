@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include "entity_templates.h"
 #include "platform.h"
 #include "theme.h"
 
@@ -43,6 +44,38 @@ constexpr ImU32 kSuccessU32 = IM_COL32(125, 209, 139, 255);
 
 float S(float value) {
     return value * theme::uiScale;
+}
+
+std::string trimCopy(std::string_view text) {
+    size_t begin = 0;
+    size_t end = text.size();
+    while (begin < end && std::isspace(static_cast<unsigned char>(text[begin]))) {
+        ++begin;
+    }
+    while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1]))) {
+        --end;
+    }
+    return std::string(text.substr(begin, end - begin));
+}
+
+bool isValidClassName(std::string_view name) {
+    if (name.empty()) {
+        return false;
+    }
+    for (char c : name) {
+        const unsigned char ch = static_cast<unsigned char>(c);
+        if (std::isspace(ch) || ch < 32 || c == '"' || c == '{' || c == '}') {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string formatOriginLabel(const Vec3& origin) {
+    char buffer[128];
+    std::snprintf(buffer, sizeof(buffer), "%.6g %.6g %.6g", static_cast<double>(origin.x),
+                  static_cast<double>(origin.y), static_cast<double>(origin.z));
+    return buffer;
 }
 
 std::string lowerCopy(std::string_view text) {
@@ -389,6 +422,8 @@ void App::renderScene() {
     state.selectedFace = selectedFace_;
     state.hoveredBrushId = hoveredBrushId_;
     state.hoveredFace = hoveredFace_;
+    state.selectedEntityId = selectedEntityId_;
+    state.hoveredEntityId = hoveredEntityId_;
     state.showGrid = showGrid_;
     renderer_.render(state, io.DisplaySize.x, io.DisplaySize.y);
 }
@@ -397,12 +432,26 @@ void App::updateSelectionValidity() {
     if (selectedBrushId_ != 0 && map_.brushById(selectedBrushId_) == nullptr) {
         clearSelection();
     }
+    if (selectedEntityId_ != 0) {
+        const Entity* entity = map_.entityById(selectedEntityId_);
+        if (entity == nullptr || entity == map_.worldEntity()) {
+            selectedEntityId_ = 0;
+            entityEditId_ = 0;
+            entityEditHistoryPushed_ = false;
+        }
+    }
     if (hoveredBrushId_ != 0 && map_.brushById(hoveredBrushId_) == nullptr) {
         hoveredBrushId_ = 0;
         hoveredFace_ = -1;
     }
     if (hoveredBrush2D_ != 0 && map_.brushById(hoveredBrush2D_) == nullptr) {
         hoveredBrush2D_ = 0;
+    }
+    if (hoveredEntityId_ != 0 && map_.entityById(hoveredEntityId_) == nullptr) {
+        hoveredEntityId_ = 0;
+    }
+    if (hoveredEntity2D_ != 0 && map_.entityById(hoveredEntity2D_) == nullptr) {
+        hoveredEntity2D_ = 0;
     }
     validateSelectedFace();
 }
@@ -433,6 +482,9 @@ void App::handleGlobalShortcuts(bool modalOpen) {
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_I, false)) {
         importTexturesWithDialog();
     }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_E, false)) {
+        openSpawnEntityDialog();
+    }
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_T, false)) {
         applyActiveTexture(selectedFace_ < 0);
     }
@@ -447,7 +499,7 @@ void App::handleGlobalShortcuts(bool modalOpen) {
         redo();
     }
     if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-        deleteSelectedBrush();
+        deleteSelection();
     }
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
         duplicateSelectedBrush();
@@ -524,6 +576,7 @@ void App::drawMainMenu(float& menuHeight) {
         }
         ImGui::Separator();
         Brush* selected = map_.brushById(selectedBrushId_);
+        const Entity* selectedEntity = map_.entityById(selectedEntityId_);
         if (ImGui::MenuItem("Apply Active Texture", "Ctrl+T", false, selected != nullptr)) {
             applyActiveTexture(selectedFace_ < 0);
         }
@@ -534,10 +587,12 @@ void App::drawMainMenu(float& menuHeight) {
         if (ImGui::MenuItem("Duplicate Brush", "Ctrl+D", false, selected != nullptr)) {
             duplicateSelectedBrush();
         }
-        if (ImGui::MenuItem("Delete Brush", "Del", false, selected != nullptr)) {
-            deleteSelectedBrush();
+        if (ImGui::MenuItem(selectedEntity != nullptr ? "Delete Entity" : "Delete Brush", "Del",
+                            false, selected != nullptr || selectedEntity != nullptr)) {
+            deleteSelection();
         }
-        if (ImGui::MenuItem("Deselect", "Esc", false, selected != nullptr)) {
+        if (ImGui::MenuItem("Deselect", "Esc", false,
+                            selected != nullptr || selectedEntity != nullptr)) {
             clearSelection();
         }
         ImGui::EndMenu();
@@ -568,6 +623,10 @@ void App::drawMainMenu(float& menuHeight) {
     }
 
     if (ImGui::BeginMenu("Tools")) {
+        if (ImGui::MenuItem("Spawn Entity...", "Ctrl+E")) {
+            openSpawnEntityDialog();
+        }
+        ImGui::Separator();
         if (ImGui::MenuItem("Select", "V", tool_ == Tool::Select)) {
             tool_ = Tool::Select;
         }
@@ -639,6 +698,11 @@ void App::drawToolbar(float top, float height, float windowWidth) {
         importTexturesWithDialog();
     }
     tooltipText("Import PNG / JPG / TGA / BMP / GIF / PSD / HDR");
+    ImGui::SameLine();
+    if (ImGui::Button("Spawn Entity", ImVec2(0.0f, buttonHeight))) {
+        openSpawnEntityDialog();
+    }
+    tooltipText("Spawn a point entity by class name (Ctrl+E)");
 
     toolbarSeparator();
 
@@ -801,6 +865,10 @@ void App::drawLeftPanel(float x, float y, float width, float height) {
         createBoxFromFields();
     }
     tooltipText("Uses the current Top view center and the dimensions above");
+    if (ImGui::Button("Spawn entity...", ImVec2(fullWidth, S(28.0f)))) {
+        openSpawnEntityDialog();
+    }
+    tooltipText("Type any entity class name, or pick a Half-Life / Quake template (Ctrl+E)");
 
     wrappedMuted("Tip: pick Box in the toolbar and drag directly in the Top view. "
                  "A new brush inherits the active texture. Use Move (M) or Rotate (R) "
@@ -1022,6 +1090,84 @@ void App::deleteSelectedBrush() {
     setStatus("Deleted brush #" + std::to_string(removedId) + ".");
 }
 
+void App::deleteSelection() {
+    Entity* entity = map_.entityById(selectedEntityId_);
+    if (entity != nullptr) {
+        const int removedId = entity->id;
+        const std::string className = entity->classname();
+        beginEdit("Delete entity");
+        if (!map_.removeEntity(removedId)) {
+            if (!undoStack_.empty()) {
+                undoStack_.pop_back();
+            }
+            setStatus("Could not delete entity #" + std::to_string(removedId) + ".",
+                      ToastKind::Error);
+            return;
+        }
+        map_.modified = true;
+        clearSelection();
+        hoveredEntityId_ = 0;
+        hoveredEntity2D_ = 0;
+        setStatus("Deleted entity #" + std::to_string(removedId) +
+                      (className.empty() ? std::string() : " (" + className + ")") + ".");
+        return;
+    }
+    deleteSelectedBrush();
+}
+
+void App::openSpawnEntityDialog() {
+    const Vec2 center = snapPoint(view2DCenter_);
+    spawnOrigin_[0] = center.x;
+    spawnOrigin_[1] = center.y;
+    spawnOrigin_[2] = brushBaseZ_;
+    spawnEntityError_.clear();
+    spawnEntityPopupRequest_ = true;
+}
+
+bool App::spawnEntityFromDialog() {
+    const std::string className = trimCopy(spawnClassName_);
+    if (className.empty()) {
+        spawnEntityError_ =
+            "Enter a point entity class name, for example info_player_start or light.";
+        setStatus("Entity class name is empty.", ToastKind::Error);
+        return false;
+    }
+    if (!isValidClassName(className)) {
+        spawnEntityError_ =
+            "The class name cannot contain spaces, quotes, braces or control characters.";
+        setStatus("Invalid entity class name.", ToastKind::Error);
+        return false;
+    }
+    if (lowerCopy(className) == "worldspawn") {
+        spawnEntityError_ = "worldspawn already exists. Enter a point entity class name.";
+        setStatus("worldspawn cannot be spawned as a second entity.", ToastKind::Error);
+        return false;
+    }
+    const Vec3 origin{spawnOrigin_[0], spawnOrigin_[1], spawnOrigin_[2]};
+    if (!isFinite(origin)) {
+        spawnEntityError_ = "Origin coordinates must be finite numbers.";
+        setStatus("Invalid entity origin.", ToastKind::Error);
+        return false;
+    }
+
+    beginEdit("Spawn entity");
+    Entity entity;
+    entity.setProperty("classname", className);
+    setEntityOrigin(entity, origin);
+    Entity& added = map_.addEntity(std::move(entity));
+    const int addedId = added.id;
+    map_.modified = true;
+    selectEntity(addedId);
+    hoveredEntityId_ = 0;
+    hoveredEntity2D_ = 0;
+    hoveredBrush2D_ = 0;
+    spawnEntityError_.clear();
+    setStatus("Spawned " + className + " #" + std::to_string(addedId) + " at " +
+                  formatOriginLabel(origin) + ".",
+              ToastKind::Success);
+    return true;
+}
+
 void App::applyActiveTexture(bool allFaces) {
     Brush* brush = map_.brushById(selectedBrushId_);
     if (brush == nullptr) {
@@ -1134,12 +1280,42 @@ void App::setActiveTexture(const std::string& name) {
 void App::selectBrush(int brushId, int faceIndex) {
     selectedBrushId_ = brushId;
     selectedFace_ = faceIndex;
+    selectedEntityId_ = 0;
+    entityEditId_ = 0;
+    entityEditHistoryPushed_ = false;
     validateSelectedFace();
+}
+
+void App::selectEntity(int entityId) {
+    if (map_.entityById(entityId) == nullptr) {
+        clearSelection();
+        return;
+    }
+    selectedEntityId_ = entityId;
+    selectedBrushId_ = 0;
+    selectedFace_ = -1;
+    entityEditId_ = 0;
+    entityEditHistoryPushed_ = false;
 }
 
 void App::clearSelection() {
     selectedBrushId_ = 0;
     selectedFace_ = -1;
+    selectedEntityId_ = 0;
+    entityEditId_ = 0;
+    entityEditHistoryPushed_ = false;
+}
+
+bool App::isPointEntity(const Entity& entity) const {
+    const Entity* world = map_.worldEntity();
+    if (world != nullptr && world->id == entity.id) {
+        return false;
+    }
+    if (map_.entityHasBrushes(entity.id)) {
+        return false;
+    }
+    Vec3 origin;
+    return parseEntityOrigin(entity, origin);
 }
 
 void App::validateSelectedFace() {
@@ -1159,6 +1335,7 @@ void App::beginEdit(const std::string& label) {
     entry.document = map_;
     entry.selectedBrushId = selectedBrushId_;
     entry.selectedFace = selectedFace_;
+    entry.selectedEntityId = selectedEntityId_;
     entry.label = label.empty() ? std::string("Edit") : label;
     undoStack_.push_back(std::move(entry));
 
@@ -1185,6 +1362,7 @@ void App::undo() {
     redoEntry.document = map_;
     redoEntry.selectedBrushId = selectedBrushId_;
     redoEntry.selectedFace = selectedFace_;
+    redoEntry.selectedEntityId = selectedEntityId_;
     redoEntry.label = undoStack_.back().label;
     redoStack_.push_back(std::move(redoEntry));
 
@@ -1194,9 +1372,14 @@ void App::undo() {
     map_ = std::move(entry.document);
     selectedBrushId_ = entry.selectedBrushId;
     selectedFace_ = entry.selectedFace;
+    selectedEntityId_ = entry.selectedEntityId;
+    entityEditId_ = 0;
+    entityEditHistoryPushed_ = false;
     hoveredBrushId_ = 0;
     hoveredFace_ = -1;
     hoveredBrush2D_ = 0;
+    hoveredEntityId_ = 0;
+    hoveredEntity2D_ = 0;
     validateSelectedFace();
     refreshModifiedFlag();
     setStatus("Undo: " + label + ".");
@@ -1216,6 +1399,7 @@ void App::redo() {
     undoEntry.document = map_;
     undoEntry.selectedBrushId = selectedBrushId_;
     undoEntry.selectedFace = selectedFace_;
+    undoEntry.selectedEntityId = selectedEntityId_;
     undoEntry.label = redoStack_.back().label;
     undoStack_.push_back(std::move(undoEntry));
 
@@ -1225,9 +1409,14 @@ void App::redo() {
     map_ = std::move(entry.document);
     selectedBrushId_ = entry.selectedBrushId;
     selectedFace_ = entry.selectedFace;
+    selectedEntityId_ = entry.selectedEntityId;
+    entityEditId_ = 0;
+    entityEditHistoryPushed_ = false;
     hoveredBrushId_ = 0;
     hoveredFace_ = -1;
     hoveredBrush2D_ = 0;
+    hoveredEntityId_ = 0;
+    hoveredEntity2D_ = 0;
     validateSelectedFace();
     refreshModifiedFlag();
     setStatus("Redo: " + label + ".");
@@ -1280,6 +1469,8 @@ void App::newMap() {
     hoveredBrushId_ = 0;
     hoveredFace_ = -1;
     hoveredBrush2D_ = 0;
+    hoveredEntityId_ = 0;
+    hoveredEntity2D_ = 0;
     boxDragActive_ = false;
     moveActive_ = false;
     selectedFace_ = -1;
@@ -1309,6 +1500,8 @@ bool App::openMapPath(const std::filesystem::path& path) {
     hoveredBrushId_ = 0;
     hoveredFace_ = -1;
     hoveredBrush2D_ = 0;
+    hoveredEntityId_ = 0;
+    hoveredEntity2D_ = 0;
     boxDragActive_ = false;
     moveActive_ = false;
     resetHistory();
@@ -1758,20 +1951,31 @@ void App::interact2D(const ViewportRect& rect, bool hovered) {
                 clearSelection();
             }
         } else {
-            const int hit = pickBrush2D(cursorWorld2D_);
-            if (hit != 0) {
-                if (hit != selectedBrushId_) {
-                    selectBrush(hit, -1);
+            const int entityHit = pickEntity2D(cursorWorld2D_);
+            if (entityHit != 0) {
+                if (entityHit != selectedEntityId_) {
+                    selectEntity(entityHit);
                 }
-                if (Brush* brush = map_.brushById(hit)) {
-                    moveActive_ = true;
-                    moveOriginal_ = *brush;
-                    moveStartSnapped_ = snapPoint(cursorWorld2D_);
-                    moveDelta_ = Vec2(0.0f, 0.0f);
-                    moveHistoryPushed_ = false;
+                if (const Entity* entity = map_.entityById(entityHit)) {
+                    setStatus("Selected entity #" + std::to_string(entity->id) + " (" +
+                                  entity->classname() + ").");
                 }
             } else {
-                clearSelection();
+                const int hit = pickBrush2D(cursorWorld2D_);
+                if (hit != 0) {
+                    if (hit != selectedBrushId_) {
+                        selectBrush(hit, -1);
+                    }
+                    if (Brush* brush = map_.brushById(hit)) {
+                        moveActive_ = true;
+                        moveOriginal_ = *brush;
+                        moveStartSnapped_ = snapPoint(cursorWorld2D_);
+                        moveDelta_ = Vec2(0.0f, 0.0f);
+                        moveHistoryPushed_ = false;
+                    }
+                } else {
+                    clearSelection();
+                }
             }
         }
     }
@@ -1874,14 +2078,18 @@ void App::interact2D(const ViewportRect& rect, bool hovered) {
     }
 
     hoveredBrush2D_ = 0;
+    hoveredEntity2D_ = 0;
     if (contentHovered && !panning2D_ && !boxDragActive_ && !moveActive_ &&
         !rotate2DActive_) {
-        hoveredBrush2D_ = pickBrush2D(cursorWorld2D_);
+        hoveredEntity2D_ = pickEntity2D(cursorWorld2D_);
+        if (hoveredEntity2D_ == 0) {
+            hoveredBrush2D_ = pickBrush2D(cursorWorld2D_);
+        }
     }
 
     if (panning2D_) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-    } else if (moveActive_ || rotate2DActive_ ||
+    } else if (moveActive_ || rotate2DActive_ || hoveredEntity2D_ != 0 ||
                (contentHovered && (tool_ == Tool::Box || tool_ == Tool::Rotate))) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
@@ -2004,6 +2212,57 @@ void App::draw2D(const ViewportRect& rect, bool hovered) {
         }
     }
 
+    for (const Entity& entity : map_.entities) {
+        if (!isPointEntity(entity)) {
+            continue;
+        }
+        Vec3 origin;
+        if (!parseEntityOrigin(entity, origin)) {
+            continue;
+        }
+        const ImVec2 position = worldTo2D(Vec2{origin.x, origin.y}, rect);
+        if (position.x < paneMin.x - S(14.0f) || position.x > paneMax.x + S(14.0f) ||
+            position.y < paneMin.y - S(14.0f) || position.y > paneMax.y + S(14.0f) ||
+            position.y < paneMin.y + S(24.0f)) {
+            continue;
+        }
+        const bool selected = entity.id == selectedEntityId_;
+        const bool hoveredEntity = entity.id == hoveredEntity2D_;
+        const float radius = selected ? S(7.0f) : (hoveredEntity ? S(5.8f) : S(4.5f));
+        const ImVec2 diamond[4] = {
+            ImVec2(position.x, position.y - radius),
+            ImVec2(position.x + radius, position.y),
+            ImVec2(position.x, position.y + radius),
+            ImVec2(position.x - radius, position.y),
+        };
+        const ImU32 fill = selected ? IM_COL32(255, 154, 59, 84)
+                                    : (hoveredEntity ? IM_COL32(120, 200, 255, 70)
+                                                     : IM_COL32(92, 170, 230, 40));
+        const ImU32 border = selected ? IM_COL32(255, 178, 92, 245)
+                                      : (hoveredEntity ? IM_COL32(176, 228, 255, 238)
+                                                       : IM_COL32(100, 185, 245, 188));
+        drawList->AddConvexPolyFilled(diamond, 4, fill);
+        drawList->AddPolyline(diamond, 4, border, ImDrawFlags_Closed,
+                              selected ? 1.8f : 1.2f);
+        drawList->AddCircleFilled(position, S(1.5f), border, 8);
+        if (selected || hoveredEntity) {
+            const std::string className = entity.classname();
+            const std::string label = "#" + std::to_string(entity.id) +
+                                      (className.empty() ? std::string() : " " + className);
+            const ImVec2 textSize = ImGui::CalcTextSize(label.c_str());
+            ImVec2 boxMin(position.x + S(10.0f), position.y - textSize.y - S(5.0f));
+            boxMin.x = std::min(boxMin.x, paneMax.x - textSize.x - S(12.0f));
+            boxMin.y = std::max(boxMin.y, paneMin.y + S(28.0f));
+            drawList->AddRectFilled(
+                boxMin,
+                ImVec2(boxMin.x + textSize.x + S(8.0f), boxMin.y + textSize.y + S(4.0f)),
+                IM_COL32(15, 18, 23, 205), S(2.0f));
+            drawList->AddText(ImVec2(boxMin.x + S(4.0f), boxMin.y + S(2.0f)),
+                              selected ? theme::accentU32 : IM_COL32(176, 228, 255, 255),
+                              label.c_str());
+        }
+    }
+
     if (boxDragActive_) {
         const ImVec2 start = worldTo2D(boxDragStart_, rect);
         const ImVec2 current = worldTo2D(boxDragCurrent_, rect);
@@ -2100,6 +2359,30 @@ int App::pickBrush2D(const Vec2& worldPoint) const {
     return 0;
 }
 
+int App::pickEntity2D(const Vec2& worldPoint) const {
+    const float radius = S(10.0f) / std::max(view2DZoom_, 1e-4f);
+    const float radiusSquared = radius * radius;
+    int bestId = 0;
+    float bestDistance = radiusSquared;
+    for (const Entity& entity : map_.entities) {
+        if (!isPointEntity(entity)) {
+            continue;
+        }
+        Vec3 origin;
+        if (!parseEntityOrigin(entity, origin)) {
+            continue;
+        }
+        const float dx = origin.x - worldPoint.x;
+        const float dy = origin.y - worldPoint.y;
+        const float distance = dx * dx + dy * dy;
+        if (distance <= bestDistance) {
+            bestDistance = distance;
+            bestId = entity.id;
+        }
+    }
+    return bestId;
+}
+
 App::FaceHit App::pickFace(const ViewportRect& rect, const ImVec2& mouse) const {
     FaceHit result;
     if (rect.width < 2.0f || rect.height < 2.0f || !pointInRect(rect, mouse)) {
@@ -2136,6 +2419,38 @@ App::FaceHit App::pickFace(const ViewportRect& rect, const ImVec2& mouse) const 
     return result;
 }
 
+int App::pickEntity3D(const ViewportRect& rect, const ImVec2& mouse,
+                      float maxDistance) const {
+    int bestId = 0;
+    float bestDepth = maxDistance;
+    const float radius = S(11.0f);
+    const float radiusSquared = radius * radius;
+    for (const Entity& entity : map_.entities) {
+        if (!isPointEntity(entity)) {
+            continue;
+        }
+        Vec3 origin;
+        if (!parseEntityOrigin(entity, origin)) {
+            continue;
+        }
+        ImVec2 screen;
+        if (!projectWorldToScreen(origin, rect, screen)) {
+            continue;
+        }
+        const float dx = mouse.x - screen.x;
+        const float dy = mouse.y - screen.y;
+        if (dx * dx + dy * dy > radiusSquared) {
+            continue;
+        }
+        const float depth = length(origin - camera_.position);
+        if (depth < bestDepth) {
+            bestDepth = depth;
+            bestId = entity.id;
+        }
+    }
+    return bestId;
+}
+
 void App::interact3D(const ViewportRect& rect, bool hovered) {
     ImGuiIO& io = ImGui::GetIO();
     cursorIn3D_ = hovered;
@@ -2167,7 +2482,17 @@ void App::interact3D(const ViewportRect& rect, bool hovered) {
     if (contentHovered && !transformDragActive_ &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !looking3D_ && !consumedClick) {
         const FaceHit hit = pickFace(rect, io.MousePos);
-        if (hit.hit) {
+        const int entityHit = pickEntity3D(
+            rect, io.MousePos,
+            hit.hit ? hit.distance : std::numeric_limits<float>::max());
+        if (entityHit != 0) {
+            selectEntity(entityHit);
+            if (const Entity* entity = map_.entityById(entityHit)) {
+                setStatus("Selected entity #" + std::to_string(entity->id) + " (" +
+                              entity->classname() + ").",
+                          ToastKind::Info);
+            }
+        } else if (hit.hit) {
             selectBrush(hit.brushId, hit.faceIndex);
             if (const Brush* brush = map_.brushById(hit.brushId)) {
                 if (hit.faceIndex >= 0 &&
@@ -2235,11 +2560,21 @@ void App::interact3D(const ViewportRect& rect, bool hovered) {
     if (contentHovered && !looking3D_ && !transformDragActive_ && hoveredGizmoAxis_ < 0 &&
         !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         const FaceHit hit = pickFace(rect, io.MousePos);
-        hoveredBrushId_ = hit.hit ? hit.brushId : 0;
-        hoveredFace_ = hit.hit ? hit.faceIndex : -1;
-    } else if (!contentHovered || hoveredGizmoAxis_ >= 0) {
+        const int entityHit = pickEntity3D(
+            rect, io.MousePos,
+            hit.hit ? hit.distance : std::numeric_limits<float>::max());
+        hoveredEntityId_ = entityHit;
+        if (entityHit != 0) {
+            hoveredBrushId_ = 0;
+            hoveredFace_ = -1;
+        } else {
+            hoveredBrushId_ = hit.hit ? hit.brushId : 0;
+            hoveredFace_ = hit.hit ? hit.faceIndex : -1;
+        }
+    } else if (!contentHovered || hoveredGizmoAxis_ >= 0 || looking3D_) {
         hoveredBrushId_ = 0;
         hoveredFace_ = -1;
+        hoveredEntityId_ = 0;
     }
 }
 
@@ -2253,7 +2588,7 @@ void App::draw3DOverlay(const ViewportRect& rect, bool hovered) {
 
     drawList->PushClipRect(paneMin, paneMax, true);
 
-    if (map_.brushes.empty()) {
+    if (map_.brushes.empty() && map_.entities.size() <= 1) {
         const char* title = "Your map is empty";
         const char* hint = "Choose the Box tool (B) and drag in the Top view.";
         ImFont* bold = theme::boldFont != nullptr ? theme::boldFont : ImGui::GetFont();
@@ -2294,13 +2629,60 @@ void App::draw3DOverlay(const ViewportRect& rect, bool hovered) {
 
     drawTransformGizmo(drawList, rect);
 
-    if (hovered && !looking3D_ && hoveredBrushId_ != 0) {
+    for (const Entity& entity : map_.entities) {
+        if (!isPointEntity(entity)) {
+            continue;
+        }
+        Vec3 origin;
+        if (!parseEntityOrigin(entity, origin)) {
+            continue;
+        }
+        ImVec2 screen;
+        if (!projectWorldToScreen(origin, rect, screen)) {
+            continue;
+        }
+        if (screen.x < paneMin.x || screen.x > paneMax.x || screen.y < paneMin.y ||
+            screen.y > paneMax.y) {
+            continue;
+        }
+        const bool selected = entity.id == selectedEntityId_;
+        const bool hoveredEntity = entity.id == hoveredEntityId_;
+        const std::string className = entity.classname();
+        const std::string label =
+            className + (selected || hoveredEntity ? " #" + std::to_string(entity.id)
+                                                   : std::string());
+        const ImU32 color = selected ? theme::accentU32
+                                     : (hoveredEntity ? IM_COL32(200, 236, 255, 255)
+                                                      : IM_COL32(150, 210, 250, 185));
+        const ImVec2 textPosition(screen.x + S(9.0f), screen.y - S(19.0f));
+        if (selected || hoveredEntity) {
+            const ImVec2 textSize = ImGui::CalcTextSize(label.c_str());
+            drawList->AddRectFilled(
+                ImVec2(textPosition.x - S(3.0f), textPosition.y - S(1.0f)),
+                ImVec2(textPosition.x + textSize.x + S(3.0f),
+                       textPosition.y + textSize.y + S(1.0f)),
+                IM_COL32(13, 16, 20, 205), S(2.0f));
+        }
+        drawList->AddText(textPosition, color, label.c_str());
+    }
+
+    if (hovered && !looking3D_ && (hoveredBrushId_ != 0 || hoveredEntityId_ != 0)) {
+        std::string title;
+        std::string subtitle;
         if (const Brush* brush = map_.brushById(hoveredBrushId_)) {
-            std::string title = "Brush #" + std::to_string(brush->id);
-            std::string subtitle;
+            title = "Brush #" + std::to_string(brush->id);
             if (hoveredFace_ >= 0 && hoveredFace_ < static_cast<int>(brush->faces.size())) {
                 subtitle = faceSummary(brush->faces[hoveredFace_]);
             }
+        } else if (const Entity* entity = map_.entityById(hoveredEntityId_)) {
+            title = "Entity #" + std::to_string(entity->id);
+            subtitle = entity->classname();
+            Vec3 origin;
+            if (parseEntityOrigin(*entity, origin)) {
+                subtitle += "  at " + formatOriginLabel(origin);
+            }
+        }
+        if (!title.empty()) {
             ImFont* bold = theme::boldFont != nullptr ? theme::boldFont : ImGui::GetFont();
             ImFont* regular = theme::regularFont != nullptr ? theme::regularFont
                                                            : ImGui::GetFont();
@@ -2342,6 +2724,8 @@ void App::draw3DOverlay(const ViewportRect& rect, bool hovered) {
     if (transformDragActive_) {
         info = transformRotating_ ? "Release: apply rotation   Esc: cancel"
                                   : "Release: apply move   Esc: cancel";
+    } else if (const Entity* entity = map_.entityById(selectedEntityId_)) {
+        info = "Entity: " + entity->classname() + "   F frame   Del delete";
     } else if (tool_ == Tool::Move) {
         info = selectedBrushId_ != 0
                    ? "Drag X/Y/Z arrows - snap " + compactNumber(snap_)
@@ -2366,12 +2750,34 @@ AABB App::mapBounds() const {
         bounds.expand(brush.bounds.minimum);
         bounds.expand(brush.bounds.maximum);
     }
+    for (const Entity& entity : map_.entities) {
+        if (!isPointEntity(entity)) {
+            continue;
+        }
+        Vec3 origin;
+        if (!parseEntityOrigin(entity, origin)) {
+            continue;
+        }
+        const Vec3 padding{16.0f, 16.0f, 16.0f};
+        bounds.expand(origin - padding);
+        bounds.expand(origin + padding);
+    }
     return bounds;
 }
 
 AABB App::selectionBounds() const {
     if (const Brush* brush = map_.brushById(selectedBrushId_)) {
         return brush->bounds;
+    }
+    if (const Entity* entity = map_.entityById(selectedEntityId_)) {
+        Vec3 origin;
+        if (parseEntityOrigin(*entity, origin)) {
+            AABB bounds;
+            const Vec3 padding{32.0f, 32.0f, 32.0f};
+            bounds.expand(origin - padding);
+            bounds.expand(origin + padding);
+            return bounds;
+        }
     }
     return mapBounds();
 }
@@ -3025,7 +3431,10 @@ void App::drawPropertiesPanel(float height) {
     }
     const float startY = ImGui::GetCursorScreenPos().y;
     Brush* brush = map_.brushById(selectedBrushId_);
-    drawSectionHeader(brush != nullptr ? "FACE / BRUSH" : "NO SELECTION");
+    Entity* selectedEntity = map_.entityById(selectedEntityId_);
+    drawSectionHeader(brush != nullptr ? "FACE / BRUSH"
+                                       : (selectedEntity != nullptr ? "ENTITY"
+                                                                    : "NO SELECTION"));
 
     const float used = ImGui::GetCursorScreenPos().y - startY;
     const float childHeight = std::max(S(40.0f), height - used);
@@ -3033,16 +3442,125 @@ void App::drawPropertiesPanel(float height) {
                       ImGuiWindowFlags_None);
 
     if (brush == nullptr) {
-        wrappedMuted("Select a brush in the 3D view or in the Top view to edit its faces, "
-                     "texture mapping and options.");
-        ImGui::Dummy(ImVec2(0.0f, S(6.0f)));
-        ImGui::SeparatorText("Quick workflow");
-        ImGui::BulletText("Import a PNG texture (Ctrl+I).");
-        ImGui::BulletText("Pick it in the texture browser.");
-        ImGui::BulletText("Press B and drag a box in the Top view.");
-        ImGui::BulletText("Click a brush face, then Apply.");
-        ImGui::Dummy(ImVec2(0.0f, S(6.0f)));
-        ImGui::TextDisabled("Tip: F frames the selection, Home frames the map.");
+        if (selectedEntity != nullptr) {
+            ImGui::PushID(selectedEntity->id);
+            if (entityEditId_ != selectedEntity->id) {
+                entityEditId_ = selectedEntity->id;
+                std::snprintf(entityClassnameEdit_, sizeof(entityClassnameEdit_), "%s",
+                              selectedEntity->classname().c_str());
+                Vec3 origin;
+                if (!parseEntityOrigin(*selectedEntity, origin)) {
+                    origin = {};
+                }
+                entityOriginEdit_[0] = origin.x;
+                entityOriginEdit_[1] = origin.y;
+                entityOriginEdit_[2] = origin.z;
+                entityEditHistoryPushed_ = false;
+            }
+
+            ImGui::Text("Entity #%d", selectedEntity->id);
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%s)", isPointEntity(*selectedEntity) ? "point entity"
+                                                                       : "entity");
+            ImGui::Dummy(ImVec2(0.0f, S(3.0f)));
+
+            ImGui::TextDisabled("Class name");
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            const bool classnameEdited =
+                ImGui::InputText("##entity_classname", entityClassnameEdit_,
+                                 sizeof(entityClassnameEdit_));
+            if (ImGui::IsItemActivated()) {
+                entityEditHistoryPushed_ = false;
+            }
+            const std::string editedClassName = trimCopy(entityClassnameEdit_);
+            const bool classnameValid =
+                isValidClassName(editedClassName) &&
+                lowerCopy(editedClassName) != "worldspawn";
+            if (classnameEdited && classnameValid) {
+                if (!entityEditHistoryPushed_) {
+                    beginEdit("Rename entity");
+                    entityEditHistoryPushed_ = true;
+                }
+                selectedEntity->setProperty("classname", editedClassName);
+                map_.modified = true;
+            }
+            if (ImGui::IsItemDeactivated()) {
+                entityEditHistoryPushed_ = false;
+            }
+            if (!classnameValid) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kErrorU32));
+                ImGui::TextWrapped("Enter a non-empty class name without spaces, quotes or braces "
+                                   "(worldspawn is reserved).");
+                ImGui::PopStyleColor();
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+            ImGui::TextDisabled("Origin (X, Y, Z)");
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            const bool originEdited =
+                ImGui::InputFloat3("##entity_origin", entityOriginEdit_, "%.1f");
+            if (ImGui::IsItemActivated()) {
+                entityEditHistoryPushed_ = false;
+            }
+            if (originEdited) {
+                const Vec3 origin{entityOriginEdit_[0], entityOriginEdit_[1],
+                                  entityOriginEdit_[2]};
+                if (isFinite(origin)) {
+                    if (!entityEditHistoryPushed_) {
+                        beginEdit("Move entity");
+                        entityEditHistoryPushed_ = true;
+                    }
+                    setEntityOrigin(*selectedEntity, origin);
+                    map_.modified = true;
+                }
+            }
+            if (ImGui::IsItemDeactivated()) {
+                entityEditHistoryPushed_ = false;
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+            ImGui::TextDisabled("KEY / VALUE PROPERTIES");
+            ImGui::Separator();
+            if (ImGui::BeginTable("##entity_properties", 2,
+                                  ImGuiTableFlags_SizingStretchProp |
+                                      ImGuiTableFlags_NoSavedSettings)) {
+                for (const auto& [key, value] : selectedEntity->properties) {
+                    ImGui::TableNextColumn();
+                    ImGui::TextDisabled("%s", key.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::PushTextWrapPos(0.0f);
+                    ImGui::TextUnformatted(value.c_str());
+                    ImGui::PopTextWrapPos();
+                }
+                ImGui::EndTable();
+            }
+            ImGui::Dummy(ImVec2(0.0f, S(3.0f)));
+            wrappedMuted("Edit the class name or origin above. Spawn another point entity from "
+                         "Tools > Spawn Entity (Ctrl+E); other key/value pairs are preserved on "
+                         "save.");
+
+            ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+            if (ImGui::Button("Frame selection (F)", ImVec2(-FLT_MIN, 0.0f))) {
+                frameSelection();
+            }
+            ImGui::Dummy(ImVec2(0.0f, S(2.0f)));
+            if (ImGui::Button("Delete entity (Del)", ImVec2(-FLT_MIN, 0.0f))) {
+                deleteSelection();
+            }
+            ImGui::PopID();
+        } else {
+            wrappedMuted("Select a brush or an entity marker in the 3D view or in the Top view "
+                         "to edit it.");
+            ImGui::Dummy(ImVec2(0.0f, S(6.0f)));
+            ImGui::SeparatorText("Quick workflow");
+            ImGui::BulletText("Import a PNG texture (Ctrl+I).");
+            ImGui::BulletText("Pick it in the texture browser.");
+            ImGui::BulletText("Press B and drag a box in the Top view.");
+            ImGui::BulletText("Click a brush face, then Apply.");
+            ImGui::BulletText("Press Ctrl+E to spawn a point entity by class name.");
+            ImGui::Dummy(ImVec2(0.0f, S(6.0f)));
+            ImGui::TextDisabled("Tip: F frames the selection, Home frames the map.");
+        }
     } else {
         ImGui::PushID(brush->id);
         const Entity* entity = map_.entityById(brush->entityId);
@@ -3258,6 +3776,8 @@ void App::drawStatusBar(float y, float height, float width) {
         if (selectedFace_ >= 0 && selectedFace_ < static_cast<int>(brush->faces.size())) {
             rightText += "   " + faceNormalLabel(brush->faces[selectedFace_]);
         }
+    } else if (const Entity* entity = map_.entityById(selectedEntityId_)) {
+        rightText = "Entity #" + std::to_string(entity->id) + "   " + entity->classname();
     } else {
         rightText = std::to_string(map_.brushes.size()) + " brushes";
     }
@@ -3280,6 +3800,121 @@ void App::drawStatusBar(float y, float height, float width) {
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
+}
+
+void App::drawSpawnEntityModal(const ImVec2& center) {
+    if (spawnEntityPopupRequest_) {
+        spawnEntityPopupRequest_ = false;
+        spawnEntityError_.clear();
+        ImGui::OpenPopup("Spawn Entity##pickaxe");
+        spawnEntityPopupOpen_ = true;
+        spawnEntityFocusPending_ = true;
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Spawn Entity##pickaxe", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (theme::boldFont != nullptr) {
+            ImGui::PushFont(theme::boldFont);
+        }
+        ImGui::TextUnformatted("Spawn point entity");
+        if (theme::boldFont != nullptr) {
+            ImGui::PopFont();
+        }
+        ImGui::TextDisabled("Type any class name manually, or pick a template below.");
+        ImGui::Dummy(ImVec2(0.0f, S(3.0f)));
+
+        ImGui::TextDisabled("Class name");
+        if (spawnEntityFocusPending_) {
+            ImGui::SetKeyboardFocusHere();
+            spawnEntityFocusPending_ = false;
+        }
+        ImGui::SetNextItemWidth(S(360.0f));
+        const bool submitted = ImGui::InputTextWithHint(
+            "##spawn_classname", "e.g. info_player_start, light, monster_zombie",
+            spawnClassName_, IM_ARRAYSIZE(spawnClassName_),
+            ImGuiInputTextFlags_EnterReturnsTrue);
+        if (ImGui::IsItemEdited()) {
+            spawnEntityError_.clear();
+        }
+        tooltipText("The class name is written as-is to the entity's classname property.");
+
+        ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+        ImGui::TextDisabled("Templates (HL1, Quake, HL2) - click to fill the field");
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, S(3.0f));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.070f, 0.082f, 0.098f, 1.0f));
+        ImGui::BeginChild("##entity_templates", ImVec2(S(470.0f), S(190.0f)),
+                          ImGuiChildFlags_Borders);
+        const auto& templates = entityTemplates();
+        const std::string currentClassName = trimCopy(spawnClassName_);
+        for (size_t i = 0; i < templates.size(); ++i) {
+            const EntityTemplate& entry = templates[i];
+            if (i == 0 || entry.group != templates[i - 1].group) {
+                if (i != 0) {
+                    ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
+                }
+                ImGui::PushStyleColor(ImGuiCol_Text, theme::accent());
+                ImGui::TextUnformatted(std::string(entry.group).c_str());
+                ImGui::PopStyleColor();
+            }
+            ImGui::PushID(static_cast<int>(i));
+            const std::string className(entry.classname);
+            const bool selected = currentClassName == className;
+            if (ImGui::Selectable(className.c_str(), selected)) {
+                std::snprintf(spawnClassName_, sizeof(spawnClassName_), "%s",
+                              className.c_str());
+                spawnEntityError_.clear();
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s - %s", className.c_str(),
+                                  std::string(entry.description).c_str());
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", std::string(entry.description).c_str());
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+
+        ImGui::Dummy(ImVec2(0.0f, S(3.0f)));
+        ImGui::TextDisabled("Origin (X, Y, Z)");
+        ImGui::SetNextItemWidth(S(300.0f));
+        ImGui::InputFloat3("##spawn_origin", spawnOrigin_, "%.1f");
+        ImGui::SameLine();
+        if (ImGui::Button("Top view center")) {
+            const Vec2 center2D = snapPoint(view2DCenter_);
+            spawnOrigin_[0] = center2D.x;
+            spawnOrigin_[1] = center2D.y;
+            spawnOrigin_[2] = brushBaseZ_;
+        }
+        tooltipText("Reset the spawn position to the snapped Top view center and Base Z.");
+        ImGui::Dummy(ImVec2(0.0f, S(3.0f)));
+
+        if (!spawnEntityError_.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kErrorU32));
+            ImGui::PushTextWrapPos(S(470.0f));
+            ImGui::TextUnformatted(spawnEntityError_.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+            ImGui::Dummy(ImVec2(0.0f, S(2.0f)));
+        }
+
+        if (accentButton("Spawn", ImVec2(S(100.0f), 0.0f)) || submitted) {
+            if (spawnEntityFromDialog()) {
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(S(100.0f), 0.0f)) ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            spawnEntityError_.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    } else if (spawnEntityPopupOpen_) {
+        spawnEntityPopupOpen_ = false;
+    }
 }
 
 void App::drawModals() {
@@ -3364,6 +3999,8 @@ void App::drawModals() {
         errorPopupOpen_ = false;
     }
 
+    drawSpawnEntityModal(center);
+
     if (showControlsPopupRequest_) {
         showControlsPopupRequest_ = false;
         ImGui::OpenPopup("Controls##pickaxe");
@@ -3389,7 +4026,10 @@ void App::drawModals() {
         ImGui::BulletText("M   Move tool          R   Rotate tool");
         ImGui::BulletText("Ctrl+Z   Undo          Ctrl+Y / Ctrl+Shift+Z   Redo");
         ImGui::BulletText("Ctrl+T   Apply active texture");
-        ImGui::BulletText("Ctrl+D   Duplicate       Del   Delete brush");
+        ImGui::BulletText("Ctrl+D   Duplicate brush");
+        ImGui::BulletText("Ctrl+E   Spawn entity by class name");
+        ImGui::BulletText("Del   Delete selected brush or entity");
+        ImGui::BulletText("Click an entity marker (diamond) to select it");
         ImGui::BulletText("Esc   Cancel drag / deselect");
         ImGui::SeparatorText("Top view (2D)");
         ImGui::BulletText("Middle or right drag: pan     Alt+left drag: pan");
@@ -3400,7 +4040,7 @@ void App::drawModals() {
         ImGui::SeparatorText("3D view");
         ImGui::BulletText("Right mouse: look around");
         ImGui::BulletText("W/A/S/D: fly     Q/E: down/up     Shift: faster");
-        ImGui::BulletText("Mouse wheel: dolly     Left click: select a face");
+        ImGui::BulletText("Mouse wheel: dolly     Left click: select a face or entity");
         ImGui::BulletText("Move tool: drag X/Y/Z arrows or the center XY handle");
         ImGui::BulletText("Rotate tool: drag an axis ring (15 deg, Shift = 1 deg)");
         ImGui::BulletText("F: frame selection     Home: frame all");
@@ -3431,7 +4071,7 @@ void App::drawModals() {
         }
         ImGui::TextDisabled("A brush-first editor for Quake and GoldSource maps.");
         ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
-        ImGui::TextUnformatted("Create boxes, apply textures, and save Valve 220 .map files.");
+        ImGui::TextUnformatted("Create boxes, apply textures, spawn entities and save Valve 220 .map files.");
         ImGui::TextDisabled("Textures: %s", TextureLibrary::supportedExtensionList().c_str());
         ImGui::TextDisabled("Built with Dear ImGui, stb_image, stb_image_write and OpenGL.");
         ImGui::Dummy(ImVec2(0.0f, S(4.0f)));

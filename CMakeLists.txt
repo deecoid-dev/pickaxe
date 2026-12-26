@@ -46,6 +46,7 @@ add_executable(Pickaxe WIN32
     src/main.cpp
     src/platform.cpp
     src/app.cpp
+    src/entity_templates.cpp
     src/renderer.cpp
     src/texture.cpp
     src/camera.cpp

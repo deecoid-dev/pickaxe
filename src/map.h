@@ -77,6 +77,9 @@ struct MapDocument {
     Brush& addBrush(Brush brush, int entityId = -1);
     Brush* duplicateBrush(int id, Vec3 offset);
     bool removeBrush(int id);
+    bool entityHasBrushes(int entityId) const;
+    Entity& addEntity(Entity entity);
+    bool removeEntity(int id);
 
     std::string displayName() const;
 };
@@ -100,6 +103,8 @@ Brush makeBoxBrush(const Vec3& minimum, const Vec3& maximum, int entityId,
 void translateBrush(Brush& brush, const Vec3& offset);
 void rotateBrush(Brush& brush, const Vec3& center, const Vec3& axis, float degrees);
 std::string faceNormalLabel(const Face& face);
+bool parseEntityOrigin(const Entity& entity, Vec3& origin);
+void setEntityOrigin(Entity& entity, const Vec3& origin);
 
 // .map I/O -------------------------------------------------------------------
 MapParseResult loadMapFile(const std::filesystem::path& path);

@@ -113,6 +113,7 @@ void Renderer::render(const SceneRenderState& state, float displayWidth, float d
         drawGrid(state);
     }
     drawBrushes(state);
+    drawEntities(state);
 
     glDisable(GL_SCISSOR_TEST);
     glMatrixMode(GL_MODELVIEW);
@@ -315,6 +316,104 @@ void Renderer::drawBrushes(const SceneRenderState& state) {
 
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
+    glLineWidth(1.0f);
+}
+
+void Renderer::drawEntities(const SceneRenderState& state) {
+    const MapDocument& document = *state.document;
+    const Entity* world = document.worldEntity();
+
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+
+    auto drawMarker = [&](const Entity& entity) {
+        if (&entity == world || document.entityHasBrushes(entity.id)) {
+            return;
+        }
+        Vec3 origin;
+        if (!parseEntityOrigin(entity, origin)) {
+            return;
+        }
+        const bool selected = entity.id == state.selectedEntityId;
+        const bool hovered = entity.id == state.hoveredEntityId;
+
+        float r = 0.36f;
+        float g = 0.74f;
+        float b = 0.98f;
+        float a = 0.72f;
+        if (hovered) {
+            r = 0.72f;
+            g = 0.90f;
+            b = 1.0f;
+            a = 0.95f;
+        }
+        if (selected) {
+            r = 1.0f;
+            g = 0.62f;
+            b = 0.24f;
+            a = 1.0f;
+        }
+
+        if (std::fabs(origin.z) > 0.5f) {
+            glLineWidth(1.0f);
+            glColor4f(r, g, b, 0.22f);
+            glBegin(GL_LINES);
+            glVertex3f(origin.x, origin.y, origin.z);
+            glVertex3f(origin.x, origin.y, 0.0f);
+            glEnd();
+        }
+
+        // Keep point-entity markers a constant, readable size on screen.
+        const float depth =
+            std::max(dot(origin - state.camera.position, state.camera.forward()), 0.01f);
+        const float worldPerPixel =
+            2.0f * std::tan(state.camera.fovY * 0.5f * 3.14159265358979323846f / 180.0f) *
+            depth / std::max(state.rect.height, 1.0f);
+        const float screenRadius =
+            (selected ? 7.0f : (hovered ? 5.8f : 4.5f)) * std::max(theme::uiScale, 0.5f);
+        const float size = screenRadius * worldPerPixel;
+        const Vec3 vertices[6] = {
+            {origin.x + size, origin.y, origin.z},
+            {origin.x - size, origin.y, origin.z},
+            {origin.x, origin.y + size, origin.z},
+            {origin.x, origin.y - size, origin.z},
+            {origin.x, origin.y, origin.z + size},
+            {origin.x, origin.y, origin.z - size},
+        };
+        static constexpr int kEdges[12][2] = {
+            {0, 2}, {0, 3}, {0, 4}, {0, 5}, {1, 2}, {1, 3},
+            {1, 4}, {1, 5}, {2, 4}, {2, 5}, {3, 4}, {3, 5},
+        };
+        glLineWidth(selected ? 2.4f : (hovered ? 1.8f : 1.3f));
+        glColor4f(r, g, b, a);
+        glBegin(GL_LINES);
+        for (const auto& edge : kEdges) {
+            const Vec3& first = vertices[edge[0]];
+            const Vec3& second = vertices[edge[1]];
+            glVertex3f(first.x, first.y, first.z);
+            glVertex3f(second.x, second.y, second.z);
+        }
+        glEnd();
+    };
+
+    for (const Entity& entity : document.entities) {
+        if (entity.id != state.selectedEntityId && entity.id != state.hoveredEntityId) {
+            drawMarker(entity);
+        }
+    }
+    for (const Entity& entity : document.entities) {
+        if (entity.id == state.selectedEntityId || entity.id == state.hoveredEntityId) {
+            drawMarker(entity);
+        }
+    }
+
+    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
     glLineWidth(1.0f);
 }
 
