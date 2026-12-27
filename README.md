@@ -1,76 +1,87 @@
+<div align="center">
+
 # Pickaxe
 
-Pickaxe is a small, brush-first map editor for Quake and GoldSource (Half-Life)
-`.map` files. It is built with Win32, Dear ImGui and a fixed-function OpenGL 2
-renderer, so it has no heavyweight engine or shader dependencies.
+**A small, brush-first `.map` editor for Quake and GoldSource (Half-Life).**
 
-The focus is deliberately narrow: draw boxes, apply textures and save clean
-Valve 220 `.map` files without digging through a wall of unrelated options.
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows&logoColor=white)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=cplusplus&logoColor=white)
+![UI](https://img.shields.io/badge/UI-Dear%20ImGui-ea6b6b?style=flat-square)
+![Renderer](https://img.shields.io/badge/renderer-OpenGL%202.1-5586A4?style=flat-square&logo=opengl&logoColor=white)
+
+</div>
 
 ![Pickaxe editor](docs/screenshot.png)
 
+## Overview
+
+Pickaxe is a small, brush-first map editor for Quake and GoldSource (Half-Life) `.map` files. It is built with Win32, Dear ImGui and a fixed-function OpenGL 2 renderer, so it has no heavyweight engine or shader dependencies.
+
+The focus is deliberately narrow: draw boxes, apply textures and save clean Valve 220 `.map` files without digging through a wall of unrelated options.
+
+## Table of contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Build](#build)
+- [Controls](#controls)
+- [Map and texture notes](#map-and-texture-notes)
+- [Project layout](#project-layout)
+- [Tests and smoke checks](#tests-and-smoke-checks)
+- [Known limitations](#known-limitations)
+- [Third-party code](#third-party-code)
+
 ## Features
 
-- **Brush creation** - pick the Box tool (`B`), drag a footprint in the Top
-  view, and Pickaxe creates a six-sided brush at the configured base Z/height.
-- **Selection and editing** - click a brush in the Top view or a face in the
-  textured 3D view. Move brushes on the grid with the Select or Move tool,
-  rotate them in place, duplicate (`Ctrl+D`), delete (`Delete`), or frame them
-  (`F`).
-- **Undo and redo** - every geometry, texture and UV edit is reversible with
-  `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z`.
-- **Transform gizmos** - the Move tool (`M`) shows X/Y/Z arrows and an XY
-  handle in the 3D view; the Rotate tool (`R`) shows axis rings. Both snap to
-  the grid, and rotation uses 15 degree steps (`Shift` for finer control).
-- **Texture workflow** - import images (`Ctrl+I`, `File > Import Textures`, or
-  drag-and-drop), click a texture, then apply it to a selected face or the
-  whole brush (`Ctrl+T`). Fit, reset UV, or make a selection bare.
-- **Texture library** - images are copied into `<exe>/textures`, scanned
-  recursively at startup, and resolved case-insensitively by texture stem.
-  PNG is the primary format; the loader also accepts JPG, TGA, BMP, GIF, PSD,
-  HDR and PNM through stb_image.
-- **Entity spawning** - press `Ctrl+E` (or `Tools > Spawn Entity`) to spawn a
-  point entity anywhere. Type any class name manually or pick a template from
-  Half-Life 1, Quake or Half-Life 2; entity markers are visible in both views,
-  can be selected, moved by editing their origin, renamed or deleted.
-- **Map I/O** - reads Valve 220 and classic Quake side syntax and always writes
-  Valve 220. Entities and key/value pairs are preserved.
-- **Dual viewport** - a quick Top (2D) view for geometry plus a textured 3D
-  view with a fly camera. The splitter between them can be dragged.
-- **Lean UI** - dark Hammer-inspired layout, English interface, keyboard-first
-  workflow, status feedback and unsaved-change protection.
+- **Brush creation**: pick the Box tool (`B`), drag a footprint in the Top view, and Pickaxe creates a six-sided brush at the configured base Z/height.
+- **Selection and editing**: click a brush in the Top view or a face in the textured 3D view. Move brushes on the grid with the Select or Move tool, rotate them in place, duplicate them (`Ctrl+D`), delete them (`Delete`), or frame them (`F`).
+- **Undo and redo**: every geometry, texture and UV edit is reversible with `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z`.
+- **Transform gizmos**: the Move tool (`M`) shows X/Y/Z arrows and an XY handle in the 3D view; the Rotate tool (`R`) shows axis rings. Both snap to the grid, and rotation uses 15-degree steps (`Shift` for finer control).
+- **Texture workflow**: import images (`Ctrl+I`, `File > Import Textures`, or drag-and-drop), click a texture, then apply it to a selected face or the whole brush (`Ctrl+T`). Fit, reset UV, or make a selection bare.
+- **Texture library**: images are copied into `<exe>/textures`, scanned recursively at startup and resolved case-insensitively by texture stem. PNG is the primary format; the loader also accepts JPG, TGA, BMP, GIF, PSD, HDR and PNM through `stb_image`.
+- **Entity spawning**: press `Ctrl+E` (or `Tools > Spawn Entity`) to spawn a point entity anywhere. Type any class name manually or pick a template from Half-Life 1, Quake or Half-Life 2. Entity markers are visible in both views and can be selected, moved by editing their origin, renamed or deleted.
+- **Map I/O**: reads Valve 220 and classic Quake side syntax and always writes Valve 220. Entities and key/value pairs are preserved.
+- **Dual viewport**: a quick Top (2D) view for geometry plus a textured 3D view with a fly camera. The splitter between them can be dragged.
+- **Lean UI**: dark Hammer-inspired layout, English interface, keyboard-first workflow, status feedback and unsaved-change protection.
 
 ## Requirements
 
 - Windows 10 or 11.
 - A C++20 compiler and CMake 3.20+.
 - OpenGL 2.1-capable graphics drivers (virtually all desktop GPUs).
-- MinGW-w64 (tested with GCC 16.2), Ninja 1.13 and CMake 4.4 are what the
-  current build has been validated with. MSVC should also work.
+
+The current build has been validated with MinGW-w64 (GCC 16.2), Ninja 1.13 and CMake 4.4. MSVC should also work.
 
 ## Build
 
-Using the helper script:
+Clone the repository and run the helper script:
 
 ```powershell
+git clone https://github.com/deecoid-dev/pickaxe.git
+cd pickaxe
 .\build.ps1
 ```
 
-Or manually:
+The script configures a Release build with Ninja when available, builds Pickaxe and runs the core tests. Pass `-NoTests` to skip the test run.
+
+Or build manually:
 
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-The executable is written to `build/Pickaxe.exe`. Bundled textures and the
-example map are copied next to it automatically.
+Omit `-G Ninja` if you prefer another CMake generator.
+
+The executable is written to `build/Pickaxe.exe`. Bundled textures and the example map are copied next to it automatically.
 
 Run it with the demo map:
 
 ```powershell
 .\build\Pickaxe.exe examples\demo.map
 ```
+
+Or launch `build\Pickaxe.exe` directly to start with an empty editor.
 
 ## Controls
 
@@ -87,16 +98,15 @@ Run it with the demo map:
 | Frame selection / frame all | `F`, `Home` |
 | Cancel drag or deselect | `Esc` |
 
-Top view:
+### Top view
 
 - Middle-drag, right-drag or `Alt`+left-drag pans.
 - Mouse wheel zooms around the cursor.
 - With the Box tool, left-drag creates a brush.
 - With the Select or Move tool, left-drag moves a brush on the grid.
-- With the Rotate tool, drag around a brush to rotate it around Z in 15 degree
-  steps (`Shift` uses 1 degree steps).
+- With the Rotate tool, drag around a brush to rotate it around Z in 15-degree steps (`Shift` uses 1-degree steps).
 
-3D view:
+### 3D view
 
 - Hold the right mouse button and move to look around.
 - `W/A/S/D` flies, `Q/E` moves down/up, `Shift` flies faster.
@@ -109,75 +119,61 @@ The full cheat sheet is available in `Help > Controls`.
 
 ## Map and texture notes
 
-- Brush faces use the standard texture axis syntax. Both Valve 220
-  (`[ uaxis ] [ vaxis ] rotation uScale vScale`) and classic Quake sides are
-  parsed; files are always saved as Valve 220.
-- Patches, displacements and other non-brush geometry are intentionally out of
-  scope. Pickaxe is a brush editor, not a full TrenchBroom replacement.
-- Texture names are resolved by file stem, case-insensitively. `brick01.png`
-  satisfies a face that references `brick01`, `BRICK01`, or
-  `textures/brick01`.
-- Unknown face textures display the built-in magenta **Missing** texture. The
-  **Bare** texture is used for untextured faces.
-- Point entities are stored as normal `.map` entities with `classname` and
-  `origin` properties. Templates only fill the class name field; any class name
-  can be entered by hand.
-- The texture library lives next to the executable (`textures/`), so the editor
-  can be moved as a folder together with its assets.
+- Brush faces use the standard texture axis syntax. Both Valve 220 (`[ uaxis ] [ vaxis ] rotation uScale vScale`) and classic Quake sides are parsed; files are always saved as Valve 220.
+- Patches, displacements and other non-brush geometry are intentionally out of scope. Pickaxe is a brush editor, not a full TrenchBroom replacement.
+- Texture names are resolved by file stem, case-insensitively. `brick01.png` satisfies a face that references `brick01`, `BRICK01` or `textures/brick01`.
+- Unknown face textures display the built-in magenta **Missing** texture. The **Bare** texture is used for untextured faces.
+- Point entities are stored as normal `.map` entities with `classname` and `origin` properties. Templates only fill the class name field; any class name can be entered by hand.
+- The texture library lives next to the executable (`textures/`), so the editor can be moved as a folder together with its assets.
 
 ## Project layout
 
-```
-src/        editor, Win32 platform layer, renderer, map and texture core
-tests/      map parser/writer and geometry regression tests
-assets/     bundled sample textures and their generator script
-examples/   demo.map used for smoke testing and screenshots
-tools/      demo-map generator and PowerShell UI smoke tests
-vendor/     Dear ImGui and stb_image
-```
+| Path | Contents |
+| --- | --- |
+| `src/` | Editor, Win32 platform layer, renderer, map and texture core |
+| `tests/` | Map parser/writer and geometry regression tests |
+| `assets/` | Bundled sample textures and their generator script |
+| `examples/` | `demo.map`, used for smoke testing and screenshots |
+| `tools/` | Demo-map generator and PowerShell UI smoke tests |
+| `vendor/` | Dear ImGui and `stb_image` |
+| `docs/` | Screenshot used in this README |
 
 ## Tests and smoke checks
 
-Run the core tests:
+Run the core tests with CTest:
 
 ```powershell
 ctest --test-dir build --output-on-failure
 ```
 
-or directly:
+Or run the test executable directly:
 
 ```powershell
 .\build\pickaxe_tests.exe
 ```
 
-The `tools` folder contains Windows-only PowerShell helpers used during
-development:
+The `tools/` folder contains Windows-only PowerShell helpers used during development:
 
-- `screenshot.ps1` opens the editor with a map and captures the client area.
-- `interact_test.ps1` draws a brush and applies a texture with real mouse and
-  keyboard input.
-- `save_test.ps1` edits a temporary copy of the demo map, saves it, and checks
-  the resulting `.map`.
-- `modal_test.ps1` verifies the unsaved-changes confirmation flow.
-- `transform_test.ps1` moves and rotates a brush with the 3D gizmos, then
-  verifies undo/redo by comparing saved `.map` snapshots.
-- `history_test.ps1` creates, textures and deletes a brush, then checks undo,
-  redo and Escape cancellation against saved `.map` snapshots.
-- `hero_shot.ps1` regenerates `docs/screenshot.png`.
+| Script | Purpose |
+| --- | --- |
+| `screenshot.ps1` | Opens the editor with a map and captures the client area |
+| `interact_test.ps1` | Draws a brush and applies a texture with real mouse and keyboard input |
+| `save_test.ps1` | Edits a temporary copy of the demo map, saves it and checks the resulting `.map` |
+| `modal_test.ps1` | Verifies the unsaved-changes confirmation flow |
+| `transform_test.ps1` | Moves and rotates a brush with the 3D gizmos, then verifies undo/redo by comparing saved `.map` snapshots |
+| `history_test.ps1` | Creates, textures and deletes a brush, then checks undo, redo and Escape cancellation against saved `.map` snapshots |
+| `hero_shot.ps1` | Regenerates `docs/screenshot.png` |
 
 ## Known limitations
 
-- Undo history is snapshot-based and limited to 96 edits. Each entry stores a
-  copy of the document, so very large maps use more memory while editing.
-- Entity support is focused on point entities: you can spawn, select, rename,
-  change the origin of and delete them. Brush entities, arbitrary property
-  editing and entity movement gizmos are not exposed in the UI yet; existing
-  key/value pairs are preserved on load/save.
-- Convex brush geometry is assumed. Invalid brushes are ignored by picking and
-  rendering.
+- Undo history is snapshot-based and limited to 96 edits. Each entry stores a copy of the document, so very large maps use more memory while editing.
+- Entity support is focused on point entities: you can spawn, select, rename, change the origin of and delete them. Brush entities, arbitrary property editing and entity movement gizmos are not exposed in the UI yet; existing key/value pairs are preserved on load/save.
+- Convex brush geometry is assumed. Invalid brushes are ignored by picking and rendering.
 - Patches and displacements are not supported.
 
 ## Third-party code
 
-- [Dear ImGui](https://github.com/ocornut/imgui) (MIT)
-- [stb_image](https://github.com/nothings/stb) (public domain / MIT)
+| Library | License |
+| --- | --- |
+| [Dear ImGui](https://github.com/ocornut/imgui) | MIT |
+| [stb_image](https://github.com/nothings/stb) | Public domain / MIT |
