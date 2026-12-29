@@ -34,13 +34,14 @@ The focus is deliberately narrow: draw boxes, apply textures and save clean Valv
 ## Features
 
 - **Brush creation**: pick the Box tool (`B`), drag a footprint in the Top view, and Pickaxe creates a six-sided brush at the configured base Z/height.
-- **Selection and editing**: click a brush in the Top view or a face in the textured 3D view. Move brushes on the grid with the Select or Move tool, rotate them in place, duplicate them (`Ctrl+D`), delete them (`Delete`), or frame them (`F`).
-- **Undo and redo**: every geometry, texture and UV edit is reversible with `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z`.
-- **Transform gizmos**: the Move tool (`M`) shows X/Y/Z arrows and an XY handle in the 3D view; the Rotate tool (`R`) shows axis rings. Both snap to the grid, and rotation uses 15-degree steps (`Shift` for finer control).
-- **Texture workflow**: import images (`Ctrl+I`, `File > Import Textures`, or drag-and-drop), click a texture, then apply it to a selected face or the whole brush (`Ctrl+T`). Fit, reset UV, or make a selection bare.
+- **Selection and editing**: click a brush in the Top view, a face in the textured 3D view, a patch, or an entity marker. Move selections on the grid with the Select or Move tool, rotate them in place, duplicate them (`Ctrl+D`), delete them (`Delete`), or frame them (`F`). Concave and invalid brushes stay renderable and pickable using the faces that can still be reconstructed.
+- **Undo and redo**: every geometry, texture, UV, entity, patch and displacement edit is reversible with `Ctrl+Z`, `Ctrl+Y` or `Ctrl+Shift+Z`. History is unlimited and stores compact before/after item deltas instead of full document snapshots.
+- **Transform gizmos**: the Move tool (`M`) shows X/Y/Z arrows and an XY handle in the 3D view; the Rotate tool (`R`) shows axis rings. Both snap to the grid, and rotation uses 15-degree steps (`Shift` for finer control). Gizmos work on brushes, patches and entities; entity transforms move attached brush/patch geometry with the entity origin.
+- **Texture workflow**: import images (`Ctrl+I`, `File > Import Textures`, or drag-and-drop), click a texture, then apply it to a selected face, brush or patch (`Ctrl+T`). Fit, reset UV, or make a selection bare.
 - **Texture library**: images are copied into `<exe>/textures`, scanned recursively at startup and resolved case-insensitively by texture stem. PNG is the primary format; the loader also accepts JPG, TGA, BMP, GIF, PSD, HDR and PNM through `stb_image`.
-- **Entity spawning**: press `Ctrl+E` (or `Tools > Spawn Entity`) to spawn a point entity anywhere. Type any class name manually or pick a template from Half-Life 1, Quake or Half-Life 2. Entity markers are visible in both views and can be selected, moved by editing their origin, renamed or deleted.
-- **Map I/O**: reads Valve 220 and classic Quake side syntax and always writes Valve 220. Entities and key/value pairs are preserved.
+- **Entity spawning and properties**: press `Ctrl+E` (or `Tools > Spawn Entity`) to spawn a point entity anywhere. Type any class name manually or pick a template from Half-Life 1, Quake or Half-Life 2. Entity markers are visible in both views and can be selected, moved, renamed or deleted. The right panel edits the class name, origin and arbitrary key/value properties (add, rename, edit, delete). Any selected world brush can be turned into a `func_wall` brush entity or moved back to worldspawn.
+- **Patches and displacements**: Quake `patchDef2`/`patchDef3` Bezier patches are parsed, tessellated, rendered, pickable and saved; create a default 3x3 patch from the toolbar, apply/fit textures, duplicate, move, rotate or delete it. Valve-style `dispinfo` blocks on brush faces are parsed and saved, rendered as tessellated meshes, pickable, and editable from the face panel (create, raise/lower, scale, reset, remove). Unknown dispinfo rows are preserved.
+- **Map I/O**: reads Valve 220 and classic Quake side syntax plus patches and displacements, and always writes Valve 220. Entities, key/value pairs, patches, displacements and unknown entity properties are preserved.
 - **Dual viewport**: a quick Top (2D) view for geometry plus a textured 3D view with a fly camera. The splitter between them can be dragged.
 - **Lean UI**: dark Hammer-inspired layout, English interface, keyboard-first workflow, status feedback and unsaved-change protection.
 
@@ -93,7 +94,7 @@ Or launch `build\Pickaxe.exe` directly to start with an empty editor.
 | Import textures | `Ctrl+I` |
 | Apply active texture | `Ctrl+T` |
 | Spawn entity by class name | `Ctrl+E` |
-| Duplicate brush / delete selection | `Ctrl+D`, `Delete` |
+| Duplicate brush, patch or entity / delete selection | `Ctrl+D`, `Delete` |
 | Select / Box / Move / Rotate tool | `V`, `B`, `M`, `R` |
 | Frame selection / frame all | `F`, `Home` |
 | Cancel drag or deselect | `Esc` |
@@ -120,7 +121,8 @@ The full cheat sheet is available in `Help > Controls`.
 ## Map and texture notes
 
 - Brush faces use the standard texture axis syntax. Both Valve 220 (`[ uaxis ] [ vaxis ] rotation uScale vScale`) and classic Quake sides are parsed; files are always saved as Valve 220.
-- Patches, displacements and other non-brush geometry are intentionally out of scope. Pickaxe is a brush editor, not a full TrenchBroom replacement.
+- Patches (`patchDef2`/`patchDef3`) are tessellated with Bezier subdivision and rendered as textured triangle meshes. Displacements are stored on brush faces as `dispinfo` blocks and rendered from a power-sized vertex grid; the editor rebuilds their meshes from the face plane and displacement offsets.
+- Brush geometry is reconstructed by half-space clipping rather than requiring a clean convex triple-plane intersection. Faces that cannot form a polygon fall back to their three defining points, so invalid brushes still show what could be built.
 - Texture names are resolved by file stem, case-insensitively. `brick01.png` satisfies a face that references `brick01`, `BRICK01` or `textures/brick01`.
 - Unknown face textures display the built-in magenta **Missing** texture. The **Bare** texture is used for untextured faces.
 - Point entities are stored as normal `.map` entities with `classname` and `origin` properties. Templates only fill the class name field; any class name can be entered by hand.
@@ -166,10 +168,11 @@ The `tools/` folder contains Windows-only PowerShell helpers used during develop
 
 ## Known limitations
 
-- Undo history is snapshot-based and limited to 96 edits. Each entry stores a copy of the document, so very large maps use more memory while editing.
-- Entity support is focused on point entities: you can spawn, select, rename, change the origin of and delete them. Brush entities, arbitrary property editing and entity movement gizmos are not exposed in the UI yet; existing key/value pairs are preserved on load/save.
-- Convex brush geometry is assumed. Invalid brushes are ignored by picking and rendering.
-- Patches and displacements are not supported.
+- Undo history is unlimited, but still grows with the number of edits. Each entry stores only the changed items, so memory use depends on how much geometry each edit touches rather than on the whole map size.
+- Patch editing is intentionally basic: you can create a default 3x3 patch, apply/fit textures, duplicate, move, rotate and delete it, but control points are not draggable in the viewport yet. Patch `patchDef3` explicit subdivisions are parsed and saved, while newly created patches use the default subdivision.
+- Displacement editing works on the whole selected face (power 1-4, uniform raise/lower, scale and reset). Per-vertex sculpting, alpha blending visuals and automatic sewing of adjacent displacements are not implemented; stored alpha/triangle-tag data is preserved on save.
+- Brush reconstruction handles concave polygons via ear-clipping triangulation and keeps invalid brushes renderable/pickable, but malformed geometry is not validated against a BSP compiler; what you see is the best polygon set that could be built from the planes.
+- Entity support covers point entities, arbitrary key/value editing, and assigning/creating brush entities (`func_wall`) with attached brushes/patches. There is no entity class browser or per-class property validation.
 
 ## Third-party code
 

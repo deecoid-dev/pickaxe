@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <set>
 #include <sstream>
 #include <unordered_set>
@@ -402,7 +403,18 @@ private:
         brush.entityId = entityId;
 
         Token token;
-        while (tokens_.next(token)) {
+        if (!tokens_.next(token)) {
+            error_ = !tokens_.error().empty() ? tokens_.error()
+                                              : "Unexpected end of file in brush";
+            return false;
+        }
+        if (token.text == "patchDef2" || token.text == "patchDef3") {
+            if (!parsePatch(token, entityId)) {
+                return false;
+            }
+            return expect("}");
+        }
+        while (true) {
             if (token.text == "}") {
                 if (brush.faces.empty()) {
                     error_ = lineError(token.line, "Brush has no sides");
@@ -423,9 +435,256 @@ private:
                 return false;
             }
             brush.faces.push_back(std::move(face));
+            if (!tokens_.next(token)) {
+                error_ = !tokens_.error().empty() ? tokens_.error()
+                                                  : "Unexpected end of file in brush";
+                return false;
+            }
         }
-        error_ = !tokens_.error().empty() ? tokens_.error() : "Unexpected end of file in brush";
+    }
+
+    bool parsePatch(const Token& typeToken, int entityId) {
+        Patch patch;
+        patch.entityId = entityId;
+        patch.patchDef3 = typeToken.text == "patchDef3";
+        if (!expect("{")) {
+            return false;
+        }
+        Token textureToken;
+        if (!tokens_.next(textureToken)) {
+            error_ = !tokens_.error().empty() ? tokens_.error()
+                                              : lineError(typeToken.line, "Incomplete patch");
+            return false;
+        }
+        patch.texture = textureToken.text.empty() ? kUnassignedTexture : textureToken.text;
+        if (!expect("(")) {
+            return false;
+        }
+        std::vector<float> headerValues;
+        for (;;) {
+            Token token;
+            if (!tokens_.peek(token)) {
+                error_ = !tokens_.error().empty() ? tokens_.error()
+                                                  : lineError(typeToken.line, "Incomplete patch header");
+                return false;
+            }
+            if (token.text == ")") {
+                tokens_.next(token);
+                break;
+            }
+            float value = 0.0f;
+            if (!readNumber(value, "patch header value")) {
+                return false;
+            }
+            headerValues.push_back(value);
+        }
+        if (headerValues.size() < 5) {
+            error_ = lineError(typeToken.line, "Patch header needs width and height");
+            return false;
+        }
+        patch.width = std::max(1, static_cast<int>(std::lround(headerValues[0])));
+        patch.height = std::max(1, static_cast<int>(std::lround(headerValues[1])));
+        if (headerValues.size() >= 7) {
+            patch.subdivX = std::max(0, static_cast<int>(std::lround(headerValues[5])));
+            patch.subdivY = std::max(0, static_cast<int>(std::lround(headerValues[6])));
+        }
+        if (patch.width > 65 || patch.height > 65) {
+            error_ = lineError(typeToken.line, "Patch dimensions are too large");
+            return false;
+        }
+        if (!expect("(")) {
+            return false;
+        }
+        patch.points.assign(static_cast<size_t>(patch.height),
+                            std::vector<PatchControlPoint>(static_cast<size_t>(patch.width)));
+        for (int row = 0; row < patch.height; ++row) {
+            if (!expect("(")) {
+                return false;
+            }
+            for (int col = 0; col < patch.width; ++col) {
+                if (!expect("(")) {
+                    return false;
+                }
+                PatchControlPoint& point =
+                    patch.points[static_cast<size_t>(row)][static_cast<size_t>(col)];
+                if (!readNumber(point.position.x, "patch X") ||
+                    !readNumber(point.position.y, "patch Y") ||
+                    !readNumber(point.position.z, "patch Z") ||
+                    !readNumber(point.u, "patch U") || !readNumber(point.v, "patch V")) {
+                    return false;
+                }
+                if (!expect(")")) {
+                    return false;
+                }
+            }
+            if (!expect(")")) {
+                return false;
+            }
+        }
+        if (!expect(")") || !expect("}")) {
+            return false;
+        }
+        rebuildPatch(patch);
+        patch.id = document_.nextPatchId++;
+        document_.patches.push_back(std::move(patch));
+        return true;
+    }
+
+    bool parseDispinfoKeyValues(std::map<std::string, std::string>& values,
+                                const std::string& prefix, bool topLevel) {
+        Token token;
+        while (tokens_.next(token)) {
+            if (token.text == "}") {
+                return true;
+            }
+            const std::string key = lowerAscii(token.text);
+            Token value;
+            if (!tokens_.next(value)) {
+                error_ = !tokens_.error().empty() ? tokens_.error()
+                                                  : lineError(token.line, "Missing dispinfo value");
+                return false;
+            }
+            if (value.text == "{") {
+                if (!parseDispinfoKeyValues(values, prefix + key + ".", false)) {
+                    return false;
+                }
+                continue;
+            }
+            values[prefix + key] = value.text;
+        }
+        error_ = !tokens_.error().empty() ? tokens_.error()
+                                          : "Unexpected end of file in dispinfo";
         return false;
+    }
+
+    static std::vector<float> parseFloatList(std::string_view text) {
+        std::vector<float> values;
+        const char* begin = text.data();
+        const char* end = begin + text.size();
+        const char* cursor = begin;
+        while (cursor < end) {
+            while (cursor < end &&
+                   (std::isspace(static_cast<unsigned char>(*cursor)) || *cursor == '[' ||
+                    *cursor == ']' || *cursor == ',')) {
+                ++cursor;
+            }
+            if (cursor >= end) {
+                break;
+            }
+            char* parsedEnd = nullptr;
+            const float parsed = std::strtof(cursor, &parsedEnd);
+            if (parsedEnd == cursor) {
+                ++cursor;
+                continue;
+            }
+            if (std::isfinite(parsed)) {
+                values.push_back(parsed);
+            }
+            cursor = parsedEnd;
+        }
+        return values;
+    }
+
+    bool parseDispinfo(Face& face) {
+        if (!expect("{")) {
+            return false;
+        }
+        std::map<std::string, std::string> values;
+        if (!parseDispinfoKeyValues(values, "", true)) {
+            return false;
+        }
+        Displacement displacement;
+        displacement.enabled = true;
+        displacement.power = 2;
+        for (const auto& [key, value] : values) {
+            if (key == "power") {
+                displacement.power = std::clamp(std::atoi(value.c_str()), 1, 4);
+            } else if (key == "flags") {
+                displacement.flags = std::atoi(value.c_str());
+            } else if (key == "elevation") {
+                displacement.elevation = static_cast<float>(std::atof(value.c_str()));
+            } else if (key == "subdiv") {
+                displacement.subdiv = std::atoi(value.c_str());
+            } else if (key == "startposition") {
+                const std::vector<float> list = parseFloatList(value);
+                if (list.size() >= 3) {
+                    displacement.startPosition = {list[0], list[1], list[2]};
+                    displacement.hasStartPosition = true;
+                }
+            }
+        }
+        const int size = displacement.gridSize();
+        const int cellCount = size * size;
+        displacement.normals.assign(static_cast<size_t>(cellCount), face.normal);
+        displacement.distances.assign(static_cast<size_t>(cellCount), 0.0f);
+        displacement.alphas.assign(static_cast<size_t>(cellCount), 1.0f);
+        displacement.triangleTags.assign(static_cast<size_t>(cellCount * 2), 0);
+        for (const auto& [key, value] : values) {
+            auto fillRow = [&](const std::string& prefix, auto&& apply) {
+                if (key.rfind(prefix, 0) != 0) {
+                    return false;
+                }
+                const int row = std::atoi(key.c_str() + prefix.size());
+                if (row < 0 || row >= size) {
+                    return true;
+                }
+                const std::vector<float> list = parseFloatList(value);
+                apply(row, list);
+                return true;
+            };
+            if (fillRow("normals.row", [&](int row, const std::vector<float>& list) {
+                    for (int col = 0; col < size && col * 3 + 2 < static_cast<int>(list.size());
+                         ++col) {
+                        displacement.normals[static_cast<size_t>(row * size + col)] = {
+                            list[static_cast<size_t>(col * 3)],
+                            list[static_cast<size_t>(col * 3 + 1)],
+                            list[static_cast<size_t>(col * 3 + 2)]};
+                    }
+                })) {
+                continue;
+            }
+            if (fillRow("distances.row", [&](int row, const std::vector<float>& list) {
+                    for (int col = 0; col < size && col < static_cast<int>(list.size()); ++col) {
+                        displacement.distances[static_cast<size_t>(row * size + col)] =
+                            list[static_cast<size_t>(col)];
+                    }
+                })) {
+                continue;
+            }
+            if (fillRow("alphas.row", [&](int row, const std::vector<float>& list) {
+                    for (int col = 0; col < size && col < static_cast<int>(list.size()); ++col) {
+                        displacement.alphas[static_cast<size_t>(row * size + col)] =
+                            list[static_cast<size_t>(col)];
+                    }
+                })) {
+                continue;
+            }
+            if (fillRow("triangle_tags.row", [&](int row, const std::vector<float>& list) {
+                    const int rowWidth = (size - 1) * 2;
+                    for (int col = 0; col < rowWidth && col < static_cast<int>(list.size());
+                         ++col) {
+                        const int index = row * rowWidth + col;
+                        if (index < static_cast<int>(displacement.triangleTags.size())) {
+                            displacement.triangleTags[static_cast<size_t>(index)] =
+                                static_cast<int>(list[static_cast<size_t>(col)]);
+                        }
+                    }
+                })) {
+                continue;
+            }
+            if (key.rfind("normals.", 0) == 0 || key.rfind("distances.", 0) == 0 ||
+                key.rfind("alphas.", 0) == 0 || key.rfind("triangle_tags.", 0) == 0 ||
+                key == "power" || key == "flags" || key == "elevation" || key == "subdiv" ||
+                key == "startposition") {
+                continue;
+            }
+            displacement.extraRows.emplace_back(key, value);
+        }
+        face.displacement = std::move(displacement);
+        if (face.displacement.power != 2) {
+            face.displacement.ensureGrids();
+        }
+        return true;
     }
 
     bool parseSide(Face& face, int sideLine) {
@@ -500,6 +759,18 @@ private:
             face.vOffset = yOffset * face.vScale;
         }
 
+        // A displacement block can follow the side in Valve-style maps.
+        {
+            Token peeked;
+            if (tokens_.peek(peeked) && lowerAscii(peeked.text) == "dispinfo") {
+                Token keyword;
+                tokens_.next(keyword);
+                if (!parseDispinfo(face)) {
+                    return false;
+                }
+            }
+        }
+
         // Some formats append extra fields (surface flags, contents, ...).
         // Ignore them until the next side or the end of the brush.
         for (;;) {
@@ -509,6 +780,14 @@ private:
             }
             if (extra.text == "(" || extra.text == "}") {
                 break;
+            }
+            if (lowerAscii(extra.text) == "dispinfo") {
+                Token keyword;
+                tokens_.next(keyword);
+                if (!parseDispinfo(face)) {
+                    return false;
+                }
+                continue;
             }
             if (!tokens_.next(extra)) {
                 break;
@@ -614,6 +893,75 @@ void setEntityOrigin(Entity& entity, const Vec3& origin) {
     entity.setProperty("origin", formatVec3(origin));
 }
 
+bool entityPivot(const MapDocument& document, const Entity& entity, Vec3& out) {
+    if (parseEntityOrigin(entity, out)) {
+        return true;
+    }
+    if (document.entityHasBrushes(entity.id) || document.entityHasPatches(entity.id)) {
+        const AABB bounds = document.entityBounds(entity.id);
+        if (bounds.valid()) {
+            out = bounds.center();
+            return true;
+        }
+    }
+    return false;
+}
+
+void translateEntity(MapDocument& document, int entityId, const Vec3& offset) {
+    Entity* entity = document.entityById(entityId);
+    if (entity == nullptr) {
+        return;
+    }
+    Vec3 pivot;
+    const bool hasPivot = entityPivot(document, *entity, pivot);
+    const bool hasGeometry =
+        document.entityHasBrushes(entityId) || document.entityHasPatches(entityId);
+    if (hasPivot || hasGeometry) {
+        setEntityOrigin(*entity, pivot + offset);
+    }
+    for (Brush& brush : document.brushes) {
+        if (brush.entityId == entityId) {
+            translateBrush(brush, offset);
+        }
+    }
+    for (Patch& patch : document.patches) {
+        if (patch.entityId == entityId) {
+            translatePatch(patch, offset);
+        }
+    }
+}
+
+void rotateEntity(MapDocument& document, int entityId, const Vec3& center, const Vec3& axis,
+                  float degrees) {
+    Entity* entity = document.entityById(entityId);
+    if (entity == nullptr) {
+        return;
+    }
+    const Vec3 direction = normalize(axis);
+    if (lengthSquared(direction) < 1e-8f || std::fabs(degrees) < 1e-6f) {
+        return;
+    }
+    const float angle = radians(degrees);
+    Vec3 pivot;
+    const bool hasPivot = entityPivot(document, *entity, pivot);
+    const bool hasGeometry =
+        document.entityHasBrushes(entityId) || document.entityHasPatches(entityId);
+    if (hasPivot || hasGeometry) {
+        setEntityOrigin(*entity,
+                        rotatePointAroundAxis(pivot, center, direction, angle));
+    }
+    for (Brush& brush : document.brushes) {
+        if (brush.entityId == entityId) {
+            rotateBrush(brush, center, direction, degrees);
+        }
+    }
+    for (Patch& patch : document.patches) {
+        if (patch.entityId == entityId) {
+            rotatePatch(patch, center, direction, degrees);
+        }
+    }
+}
+
 Face makeFaceFromPoints(const Vec3& p0, const Vec3& p1, const Vec3& p2, std::string texture) {
     Face face;
     face.p0 = p0;
@@ -697,6 +1045,182 @@ void offsetTextureToBrushCenter(Face& face, const Vec3& center) {
     (void)height;
 }
 
+void Displacement::ensureGrids() {
+    const int size = gridSize();
+    const size_t count = static_cast<size_t>(size * size);
+    if (normals.size() != count) {
+        normals.resize(count, Vec3{0.0f, 0.0f, 1.0f});
+        distances.resize(count, 0.0f);
+        alphas.resize(count, 1.0f);
+    }
+    if (alphas.size() != count) {
+        alphas.resize(count, 1.0f);
+    }
+    if (triangleTags.size() < count * 2) {
+        triangleTags.resize(count * 2, 0);
+    }
+    gridPoints.resize(count);
+    gridUVs.resize(count);
+}
+
+void Displacement::resetFlat(const Face& face) {
+    ensureGrids();
+    const int size = gridSize();
+    const size_t count = static_cast<size_t>(size * size);
+    const Vec3 normal = lengthSquared(face.normal) > 1e-8f ? normalize(face.normal)
+                                                           : Vec3{0.0f, 0.0f, 1.0f};
+    normals.assign(count, normal);
+    distances.assign(count, 0.0f);
+    alphas.assign(count, 1.0f);
+    triangleTags.assign(count * 2, 0);
+    if (!face.polygon.empty()) {
+        startPosition = face.polygon.front();
+        hasStartPosition = true;
+    } else {
+        startPosition = face.p0;
+        hasStartPosition = true;
+    }
+    extraRows.clear();
+    rebuild(face);
+}
+
+bool Displacement::rebuild(const Face& face) {
+    if (!enabled) {
+        gridPoints.clear();
+        gridUVs.clear();
+        triangleIndices.clear();
+        bounds = AABB{};
+        return false;
+    }
+    ensureGrids();
+    const int size = gridSize();
+    const size_t count = static_cast<size_t>(size * size);
+    if (face.polygon.size() < 3) {
+        gridPoints.clear();
+        gridUVs.clear();
+        triangleIndices.clear();
+        bounds = AABB{};
+        return false;
+    }
+
+    std::vector<Vec3> poly = face.polygon;
+    sortPolygon(poly, face.normal);
+    size_t startIndex = 0;
+    if (hasStartPosition) {
+        float bestDistance = std::numeric_limits<float>::max();
+        for (size_t i = 0; i < poly.size(); ++i) {
+            const float d = lengthSquared(poly[i] - startPosition);
+            if (d < bestDistance) {
+                bestDistance = d;
+                startIndex = i;
+            }
+        }
+    }
+    std::vector<Vec3> corners(4);
+    if (poly.size() == 4) {
+        for (size_t i = 0; i < 4; ++i) {
+            corners[i] = poly[(startIndex + i) % 4];
+        }
+    } else {
+        corners[0] = poly[startIndex % poly.size()];
+        corners[1] = poly[(startIndex + 1) % poly.size()];
+        corners[2] = poly[(startIndex + 2) % poly.size()];
+        corners[3] = poly[(startIndex + 3) % poly.size()];
+    }
+
+    gridPoints.resize(count);
+    gridUVs.resize(count);
+    bounds = AABB{};
+    const Vec3 normalizedFallback = lengthSquared(face.normal) > 1e-8f
+                                        ? normalize(face.normal)
+                                        : Vec3{0.0f, 0.0f, 1.0f};
+    for (int row = 0; row < size; ++row) {
+        const float v = static_cast<float>(row) / static_cast<float>(size - 1);
+        for (int col = 0; col < size; ++col) {
+            const float u = static_cast<float>(col) / static_cast<float>(size - 1);
+            const Vec3 base =
+                corners[0] * ((1.0f - u) * (1.0f - v)) + corners[1] * (u * (1.0f - v)) +
+                corners[2] * (u * v) + corners[3] * ((1.0f - u) * v);
+            const size_t index = static_cast<size_t>(row * size + col);
+            Vec3 normal = normals[index];
+            if (lengthSquared(normal) < 1e-8f || !isFinite(normal)) {
+                normal = normalizedFallback;
+            } else {
+                normal = normalize(normal);
+            }
+            const float distance = distances[index];
+            const Vec3 point = base + normal * distance;
+            gridPoints[index] = point;
+            gridUVs[index] = face.textureCoord(base, 1, 1);
+            bounds.expand(point);
+        }
+    }
+
+    triangleIndices.clear();
+    triangleIndices.reserve(static_cast<size_t>((size - 1) * (size - 1) * 6));
+    for (int row = 0; row + 1 < size; ++row) {
+        for (int col = 0; col + 1 < size; ++col) {
+            const int a = row * size + col;
+            const int b = (row + 1) * size + col;
+            const int c = row * size + (col + 1);
+            const int d = (row + 1) * size + (col + 1);
+            auto addTriangle = [&](int i0, int i1, int i2) {
+                const Vec3 normal =
+                    cross(gridPoints[static_cast<size_t>(i1)] - gridPoints[static_cast<size_t>(i0)],
+                          gridPoints[static_cast<size_t>(i2)] - gridPoints[static_cast<size_t>(i0)]);
+                if (dot(normal, face.normal) < 0.0f) {
+                    std::swap(i1, i2);
+                }
+                triangleIndices.push_back(i0);
+                triangleIndices.push_back(i1);
+                triangleIndices.push_back(i2);
+            };
+            addTriangle(a, b, c);
+            addTriangle(c, b, d);
+        }
+    }
+    return bounds.valid();
+}
+
+void Displacement::translate(const Vec3& offset) {
+    if (hasStartPosition) {
+        startPosition += offset;
+    }
+    for (Vec3& point : gridPoints) {
+        point += offset;
+    }
+    if (bounds.valid()) {
+        bounds.minimum += offset;
+        bounds.maximum += offset;
+    }
+}
+
+void Displacement::rotate(const Vec3& center, const Vec3& axis, float angleRadians,
+                          const Vec3& previousNormal, const Vec3& newNormal) {
+    const Vec3 direction = normalize(axis);
+    if (lengthSquared(direction) < 1e-8f) {
+        return;
+    }
+    if (hasStartPosition) {
+        startPosition = rotatePointAroundAxis(startPosition, center, direction, angleRadians);
+    }
+    for (Vec3& point : gridPoints) {
+        point = rotatePointAroundAxis(point, center, direction, angleRadians);
+    }
+    for (Vec3& normal : normals) {
+        if (lengthSquared(normal) < 1e-8f) {
+            normal = newNormal;
+        } else {
+            normal = rotateVectorAroundAxis(normal, direction, angleRadians);
+        }
+    }
+    bounds = AABB{};
+    for (const Vec3& point : gridPoints) {
+        bounds.expand(point);
+    }
+    (void)previousNormal;
+}
+
 bool rebuildBrush(Brush& brush) {
     brush.valid = false;
     brush.bounds = AABB{};
@@ -723,79 +1247,93 @@ bool rebuildBrush(Brush& brush) {
         planes.push_back(info);
     }
 
-    std::vector<Vec3> vertices;
-    const size_t planeCount = planes.size();
-    for (size_t i = 0; i < planeCount; ++i) {
+    // Clip a large quad on every side against the remaining half-spaces. This
+    // also produces usable polygons for open/invalid brushes and avoids relying
+    // on triple-plane intersections (which miss sides on degenerate brushes).
+    constexpr float kClipExtent = 16384.0f;
+    bool allFacesValid = !brush.faces.empty();
+    size_t polygonCount = 0;
+    for (size_t i = 0; i < brush.faces.size(); ++i) {
+        Face& face = brush.faces[i];
         if (!planes[i].valid) {
+            allFacesValid = false;
             continue;
         }
-        for (size_t j = i + 1; j < planeCount; ++j) {
-            if (!planes[j].valid) {
+        const Vec3 normal = normalize(face.normal);
+        Vec3 helper{0.0f, 0.0f, 1.0f};
+        if (std::fabs(normal.z) > 0.95f) {
+            helper = Vec3{0.0f, 1.0f, 0.0f};
+        }
+        const Vec3 u = normalize(cross(helper, normal));
+        const Vec3 v = cross(normal, u);
+        const Vec3 center = normal * face.dist;
+        std::vector<Vec3> polygon = {
+            center - u * kClipExtent - v * kClipExtent,
+            center + u * kClipExtent - v * kClipExtent,
+            center + u * kClipExtent + v * kClipExtent,
+            center - u * kClipExtent + v * kClipExtent,
+        };
+        for (size_t j = 0; j < planes.size() && !polygon.empty(); ++j) {
+            if (i == j || !planes[j].valid) {
                 continue;
             }
-            for (size_t k = j + 1; k < planeCount; ++k) {
-                if (!planes[k].valid) {
-                    continue;
+            const Plane& clip = planes[j].plane;
+            std::vector<Vec3> clipped;
+            clipped.reserve(polygon.size() + 2);
+            const size_t count = polygon.size();
+            for (size_t k = 0; k < count; ++k) {
+                const Vec3& a = polygon[k];
+                const Vec3& b = polygon[(k + 1) % count];
+                const float da = dot(clip.normal, a) - clip.dist;
+                const float db = dot(clip.normal, b) - clip.dist;
+                const bool aInside = da <= kGeometryEpsilon;
+                const bool bInside = db <= kGeometryEpsilon;
+                if (aInside) {
+                    appendUniquePolygonPoint(clipped, a);
                 }
-                Vec3 point;
-                if (!intersectPlanes(planes[i].plane, planes[j].plane, planes[k].plane, point)) {
-                    continue;
-                }
-                bool inside = true;
-                for (const PlaneInfo& info : planes) {
-                    if (!info.valid) {
-                        continue;
-                    }
-                    if (dot(info.plane.normal, point) > info.plane.dist + kGeometryEpsilon) {
-                        inside = false;
-                        break;
-                    }
-                }
-                if (!inside) {
-                    continue;
-                }
-                bool duplicate = false;
-                for (const Vec3& existing : vertices) {
-                    if (lengthSquared(existing - point) < 0.0025f) {
-                        duplicate = true;
-                        break;
+                if (aInside != bInside) {
+                    const float denominator = da - db;
+                    if (std::fabs(denominator) > 1e-8f) {
+                        const float t = da / denominator;
+                        appendUniquePolygonPoint(clipped, a + (b - a) * t);
                     }
                 }
-                if (!duplicate) {
-                    vertices.push_back(point);
+            }
+            polygon = std::move(clipped);
+        }
+        if (polygon.size() >= 3) {
+            sortPolygon(polygon, face.normal);
+            face.polygon = polygon;
+            ++polygonCount;
+            for (const Vec3& vertex : polygon) {
+                brush.bounds.expand(vertex);
+            }
+            if (face.displacement.enabled) {
+                if (face.displacement.rebuild(face) && face.displacement.bounds.valid()) {
+                    brush.bounds.expand(face.displacement.bounds.minimum);
+                    brush.bounds.expand(face.displacement.bounds.maximum);
+                }
+            }
+        } else {
+            allFacesValid = false;
+            // Keep a fallback triangle for otherwise unbuildable faces so
+            // invalid brushes still have something to pick and render.
+            if (face.planeValid &&
+                lengthSquared(cross(face.p1 - face.p0, face.p2 - face.p0)) > 1e-8f) {
+                face.polygon = {face.p0, face.p1, face.p2};
+                sortPolygon(face.polygon, face.normal);
+                ++polygonCount;
+                for (const Vec3& vertex : face.polygon) {
+                    brush.bounds.expand(vertex);
                 }
             }
         }
     }
 
-    if (vertices.size() < 4) {
+    if (polygonCount == 0) {
         return false;
     }
-    for (const Vec3& vertex : vertices) {
-        brush.bounds.expand(vertex);
-    }
-
-    bool allFacesValid = true;
-    for (Face& face : brush.faces) {
-        if (!face.planeValid) {
-            allFacesValid = false;
-            continue;
-        }
-        std::vector<Vec3> polygon;
-        for (const Vec3& vertex : vertices) {
-            if (std::fabs(dot(face.normal, vertex) - face.dist) <= kGeometryEpsilon * 2.0f) {
-                appendUniquePolygonPoint(polygon, vertex);
-            }
-        }
-        if (polygon.size() < 3) {
-            allFacesValid = false;
-            continue;
-        }
-        sortPolygon(polygon, face.normal);
-        face.polygon = std::move(polygon);
-    }
-
-    brush.valid = allFacesValid && !brush.faces.empty();
+    brush.valid = allFacesValid && polygonCount == brush.faces.size();
     return brush.valid;
 }
 
@@ -836,6 +1374,9 @@ void translateBrush(Brush& brush, const Vec3& offset) {
         for (Vec3& point : face.polygon) {
             point += offset;
         }
+        if (face.displacement.enabled) {
+            face.displacement.translate(offset);
+        }
     }
     if (brush.bounds.valid()) {
         brush.bounds.minimum += offset;
@@ -850,6 +1391,7 @@ void rotateBrush(Brush& brush, const Vec3& center, const Vec3& axis, float degre
     }
     const float angle = radians(degrees);
     for (Face& face : brush.faces) {
+        const Vec3 previousNormal = face.normal;
         const Vec3 previousU = face.uAxis;
         const Vec3 previousV = face.vAxis;
         face.p0 = rotatePointAroundAxis(face.p0, center, direction, angle);
@@ -862,8 +1404,219 @@ void rotateBrush(Brush& brush, const Vec3& center, const Vec3& axis, float degre
         face.uOffset += dot(center, previousU - face.uAxis);
         face.vOffset += dot(center, previousV - face.vAxis);
         face.updatePlaneFromPoints();
+        if (face.displacement.enabled) {
+            face.displacement.rotate(center, direction, angle, previousNormal, face.normal);
+        }
     }
     rebuildBrush(brush);
+}
+
+namespace {
+
+struct BezierPoint {
+    Vec3 position;
+    float u = 0.0f;
+    float v = 0.0f;
+};
+
+BezierPoint lerpBezierPoint(const BezierPoint& a, const BezierPoint& b, float t) {
+    BezierPoint result;
+    result.position = a.position + (b.position - a.position) * t;
+    result.u = a.u + (b.u - a.u) * t;
+    result.v = a.v + (b.v - a.v) * t;
+    return result;
+}
+
+BezierPoint evaluateBezier(std::vector<BezierPoint> points, float t) {
+    if (points.empty()) {
+        return {};
+    }
+    while (points.size() > 1) {
+        for (size_t i = 0; i + 1 < points.size(); ++i) {
+            points[i] = lerpBezierPoint(points[i], points[i + 1], t);
+        }
+        points.pop_back();
+    }
+    return points.front();
+}
+
+} // namespace
+
+bool rebuildPatch(Patch& patch) {
+    patch.valid = false;
+    patch.bounds = AABB{};
+    patch.vertices.clear();
+    patch.uvs.clear();
+    patch.triangleIndices.clear();
+    patch.tessCols = 0;
+    patch.tessRows = 0;
+    if (patch.width < 2 || patch.height < 2 ||
+        static_cast<int>(patch.points.size()) != patch.height) {
+        return false;
+    }
+    for (const auto& row : patch.points) {
+        if (static_cast<int>(row.size()) != patch.width) {
+            return false;
+        }
+    }
+
+    const int segmentsU = patch.patchDef3 && patch.subdivX > 0
+                              ? std::max(1, patch.subdivX)
+                              : std::max(1, (patch.width - 1) * 2);
+    const int segmentsV = patch.patchDef3 && patch.subdivY > 0
+                              ? std::max(1, patch.subdivY)
+                              : std::max(1, (patch.height - 1) * 2);
+    patch.tessCols = segmentsU + 1;
+    patch.tessRows = segmentsV + 1;
+    patch.vertices.reserve(static_cast<size_t>(patch.tessCols * patch.tessRows));
+    patch.uvs.reserve(static_cast<size_t>(patch.tessCols * patch.tessRows));
+    for (int rowIndex = 0; rowIndex < patch.tessRows; ++rowIndex) {
+        const float tV = static_cast<float>(rowIndex) /
+                         static_cast<float>(std::max(1, patch.tessRows - 1));
+        for (int colIndex = 0; colIndex < patch.tessCols; ++colIndex) {
+            const float tU = static_cast<float>(colIndex) /
+                             static_cast<float>(std::max(1, patch.tessCols - 1));
+            std::vector<BezierPoint> column;
+            column.reserve(static_cast<size_t>(patch.height));
+            for (int controlRow = 0; controlRow < patch.height; ++controlRow) {
+                std::vector<BezierPoint> bezierRow;
+                bezierRow.reserve(static_cast<size_t>(patch.width));
+                for (int controlCol = 0; controlCol < patch.width; ++controlCol) {
+                    const PatchControlPoint& control =
+                        patch.points[static_cast<size_t>(controlRow)]
+                                    [static_cast<size_t>(controlCol)];
+                    bezierRow.push_back({control.position, control.u, control.v});
+                }
+                column.push_back(evaluateBezier(std::move(bezierRow), tU));
+            }
+            const BezierPoint point = evaluateBezier(std::move(column), tV);
+            if (!isFinite(point.position)) {
+                return false;
+            }
+            patch.vertices.push_back(point.position);
+            patch.uvs.emplace_back(point.u, point.v);
+            patch.bounds.expand(point.position);
+        }
+    }
+
+    patch.triangleIndices.reserve(
+        static_cast<size_t>((patch.tessCols - 1) * (patch.tessRows - 1) * 6));
+    for (int rowIndex = 0; rowIndex + 1 < patch.tessRows; ++rowIndex) {
+        for (int colIndex = 0; colIndex + 1 < patch.tessCols; ++colIndex) {
+            const int a = rowIndex * patch.tessCols + colIndex;
+            const int b = a + patch.tessCols;
+            const int c = a + 1;
+            const int d = b + 1;
+            patch.triangleIndices.push_back(a);
+            patch.triangleIndices.push_back(b);
+            patch.triangleIndices.push_back(c);
+            patch.triangleIndices.push_back(c);
+            patch.triangleIndices.push_back(b);
+            patch.triangleIndices.push_back(d);
+        }
+    }
+    patch.valid = patch.bounds.valid() && !patch.triangleIndices.empty();
+    return patch.valid;
+}
+
+void translatePatch(Patch& patch, const Vec3& offset) {
+    for (auto& row : patch.points) {
+        for (PatchControlPoint& point : row) {
+            point.position += offset;
+        }
+    }
+    for (Vec3& vertex : patch.vertices) {
+        vertex += offset;
+    }
+    if (patch.bounds.valid()) {
+        patch.bounds.minimum += offset;
+        patch.bounds.maximum += offset;
+    }
+}
+
+void rotatePatch(Patch& patch, const Vec3& center, const Vec3& axis, float degrees) {
+    const Vec3 direction = normalize(axis);
+    if (lengthSquared(direction) < 1e-8f || std::fabs(degrees) < 1e-6f) {
+        return;
+    }
+    const float angle = radians(degrees);
+    for (auto& row : patch.points) {
+        for (PatchControlPoint& point : row) {
+            point.position = rotatePointAroundAxis(point.position, center, direction, angle);
+        }
+    }
+    rebuildPatch(patch);
+}
+
+void makeFaceDisplacement(Face& face, int power) {
+    face.displacement.enabled = true;
+    face.displacement.power = std::clamp(power, 1, 4);
+    face.displacement.resetFlat(face);
+}
+
+void removeFaceDisplacement(Face& face) {
+    face.displacement = Displacement{};
+}
+
+void offsetFaceDisplacement(Face& face, float delta) {
+    if (!face.displacement.enabled) {
+        return;
+    }
+    face.displacement.ensureGrids();
+    for (float& distance : face.displacement.distances) {
+        distance += delta;
+    }
+    face.displacement.elevation += delta;
+    face.displacement.rebuild(face);
+}
+
+void scaleFaceDisplacement(Face& face, float scale) {
+    if (!face.displacement.enabled) {
+        return;
+    }
+    face.displacement.ensureGrids();
+    for (float& distance : face.displacement.distances) {
+        distance *= scale;
+    }
+    face.displacement.rebuild(face);
+}
+
+void fitPatchTexture(Patch& patch, int textureWidth, int textureHeight) {
+    if (patch.points.empty()) {
+        return;
+    }
+    const float width = static_cast<float>(std::max(textureWidth, 1));
+    const float height = static_cast<float>(std::max(textureHeight, 1));
+    float minU = std::numeric_limits<float>::max();
+    float maxU = std::numeric_limits<float>::lowest();
+    float minV = std::numeric_limits<float>::max();
+    float maxV = std::numeric_limits<float>::lowest();
+    for (const auto& row : patch.points) {
+        for (const PatchControlPoint& point : row) {
+            minU = std::min(minU, point.u);
+            maxU = std::max(maxU, point.u);
+            minV = std::min(minV, point.v);
+            maxV = std::max(maxV, point.v);
+        }
+    }
+    const float rangeU = maxU - minU;
+    const float rangeV = maxV - minV;
+    for (size_t row = 0; row < patch.points.size(); ++row) {
+        for (size_t col = 0; col < patch.points[row].size(); ++col) {
+            PatchControlPoint& point = patch.points[row][col];
+            if (rangeU > 1e-4f) {
+                point.u = (point.u - minU) / rangeU * width;
+            } else if (patch.width > 1) {
+                point.u = static_cast<float>(col) / static_cast<float>(patch.width - 1) * width;
+            }
+            if (rangeV > 1e-4f) {
+                point.v = (point.v - minV) / rangeV * height;
+            } else if (patch.height > 1) {
+                point.v = static_cast<float>(row) / static_cast<float>(patch.height - 1) * height;
+            }
+        }
+    }
+    rebuildPatch(patch);
 }
 
 std::string faceNormalLabel(const Face& face) {
@@ -882,19 +1635,23 @@ std::string faceNormalLabel(const Face& face) {
 
 std::vector<Vec2> brushFootprintHull(const Brush& brush) {
     std::vector<Vec2> points;
+    auto appendPoint = [&](const Vec3& vertex) {
+        const Vec2 point{vertex.x, vertex.y};
+        for (const Vec2& existing : points) {
+            if (std::fabs(existing.x - point.x) < 0.001f &&
+                std::fabs(existing.y - point.y) < 0.001f) {
+                return;
+            }
+        }
+        points.push_back(point);
+    };
     for (const Face& face : brush.faces) {
         for (const Vec3& vertex : face.polygon) {
-            const Vec2 point{vertex.x, vertex.y};
-            bool duplicate = false;
-            for (const Vec2& existing : points) {
-                if (std::fabs(existing.x - point.x) < 0.001f &&
-                    std::fabs(existing.y - point.y) < 0.001f) {
-                    duplicate = true;
-                    break;
-                }
-            }
-            if (!duplicate) {
-                points.push_back(point);
+            appendPoint(vertex);
+        }
+        if (face.displacement.enabled) {
+            for (const Vec3& vertex : face.displacement.gridPoints) {
+                appendPoint(vertex);
             }
         }
     }
@@ -928,6 +1685,75 @@ std::vector<Vec2> brushFootprintHull(const Brush& brush) {
 }
 
 bool isPointInsideBrushFootprint(const Brush& brush, const Vec2& point) {
+    auto pointInTriangleXy = [&](const Vec3& a, const Vec3& b, const Vec3& c) {
+        const Vec2 pa{a.x, a.y};
+        const Vec2 pb{b.x, b.y};
+        const Vec2 pc{c.x, c.y};
+        return pointInTriangle2D(point, pa, pb, pc);
+    };
+    bool hadUsableFace = false;
+    for (const Face& face : brush.faces) {
+        if (face.displacement.enabled && face.displacement.triangleIndices.size() >= 3) {
+            const auto& points = face.displacement.gridPoints;
+            const auto& indices = face.displacement.triangleIndices;
+            bool flatTriangle = false;
+            for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+                const size_t ia = static_cast<size_t>(indices[i]);
+                const size_t ib = static_cast<size_t>(indices[i + 1]);
+                const size_t ic = static_cast<size_t>(indices[i + 2]);
+                if (ia >= points.size() || ib >= points.size() || ic >= points.size()) {
+                    continue;
+                }
+                const float area = std::fabs(cross(Vec2{points[ib].x - points[ia].x,
+                                                        points[ib].y - points[ia].y},
+                                                   Vec2{points[ic].x - points[ia].x,
+                                                        points[ic].y - points[ia].y}));
+                if (area > 1e-4f) {
+                    flatTriangle = true;
+                    if (pointInTriangleXy(points[ia], points[ib], points[ic])) {
+                        return true;
+                    }
+                }
+            }
+            if (flatTriangle) {
+                hadUsableFace = true;
+            }
+        }
+        if (face.polygon.size() >= 3) {
+            const std::vector<int> indices = triangulatePolygon(face.polygon, face.normal);
+            bool flatTriangle = false;
+            for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+                const int ia = indices[i];
+                const int ib = indices[i + 1];
+                const int ic = indices[i + 2];
+                if (ia < 0 || ib < 0 || ic < 0 ||
+                    ia >= static_cast<int>(face.polygon.size()) ||
+                    ib >= static_cast<int>(face.polygon.size()) ||
+                    ic >= static_cast<int>(face.polygon.size())) {
+                    continue;
+                }
+                const Vec3& a = face.polygon[static_cast<size_t>(ia)];
+                const Vec3& b = face.polygon[static_cast<size_t>(ib)];
+                const Vec3& c = face.polygon[static_cast<size_t>(ic)];
+                const float area =
+                    std::fabs(cross(Vec2{b.x - a.x, b.y - a.y}, Vec2{c.x - a.x, c.y - a.y}));
+                if (area > 1e-4f) {
+                    flatTriangle = true;
+                    if (pointInTriangleXy(a, b, c)) {
+                        return true;
+                    }
+                }
+            }
+            if (flatTriangle) {
+                hadUsableFace = true;
+            }
+        }
+    }
+    if (hadUsableFace) {
+        return false;
+    }
+    // Open or broken brushes can consist only of vertical walls; fall back to
+    // the footprint hull so they are still pickable in the Top view.
     const std::vector<Vec2> hull = brushFootprintHull(brush);
     if (hull.size() < 3) {
         return false;
@@ -952,7 +1778,9 @@ void MapDocument::newDocument() {
     sourceFormat = "Valve 220";
     entities.clear();
     brushes.clear();
+    patches.clear();
     nextBrushId = 1;
+    nextPatchId = 1;
     nextEntityId = 1;
 
     Entity world;
@@ -1028,6 +1856,24 @@ const Brush* MapDocument::brushById(int id) const {
     return nullptr;
 }
 
+Patch* MapDocument::patchById(int id) {
+    for (Patch& patch : patches) {
+        if (patch.id == id) {
+            return &patch;
+        }
+    }
+    return nullptr;
+}
+
+const Patch* MapDocument::patchById(int id) const {
+    for (const Patch& patch : patches) {
+        if (patch.id == id) {
+            return &patch;
+        }
+    }
+    return nullptr;
+}
+
 Brush& MapDocument::addBrush(Brush brush, int entityId) {
     if (entityId <= 0) {
         entityId = worldEntityId();
@@ -1053,6 +1899,18 @@ Brush* MapDocument::duplicateBrush(int id, Vec3 offset) {
     return &brushes.back();
 }
 
+Patch* MapDocument::duplicatePatch(int id, Vec3 offset) {
+    const Patch* source = patchById(id);
+    if (source == nullptr) {
+        return nullptr;
+    }
+    Patch copy = *source;
+    copy.id = nextPatchId++;
+    translatePatch(copy, offset);
+    patches.push_back(std::move(copy));
+    return &patches.back();
+}
+
 bool MapDocument::removeBrush(int id) {
     const auto it = std::find_if(brushes.begin(), brushes.end(),
                                  [id](const Brush& brush) { return brush.id == id; });
@@ -1063,9 +1921,54 @@ bool MapDocument::removeBrush(int id) {
     return true;
 }
 
+Patch& MapDocument::addPatch(Patch patch, int entityId) {
+    if (entityId <= 0) {
+        entityId = worldEntityId();
+    }
+    patch.entityId = entityId;
+    patch.id = nextPatchId++;
+    if (!patch.valid) {
+        rebuildPatch(patch);
+    }
+    patches.push_back(std::move(patch));
+    return patches.back();
+}
+
+bool MapDocument::removePatch(int id) {
+    const auto it = std::find_if(patches.begin(), patches.end(),
+                                 [id](const Patch& patch) { return patch.id == id; });
+    if (it == patches.end()) {
+        return false;
+    }
+    patches.erase(it);
+    return true;
+}
+
 bool MapDocument::entityHasBrushes(int entityId) const {
     return std::any_of(brushes.begin(), brushes.end(),
                        [entityId](const Brush& brush) { return brush.entityId == entityId; });
+}
+
+bool MapDocument::entityHasPatches(int entityId) const {
+    return std::any_of(patches.begin(), patches.end(),
+                       [entityId](const Patch& patch) { return patch.entityId == entityId; });
+}
+
+AABB MapDocument::entityBounds(int entityId) const {
+    AABB bounds;
+    for (const Brush& brush : brushes) {
+        if (brush.entityId == entityId && brush.bounds.valid()) {
+            bounds.expand(brush.bounds.minimum);
+            bounds.expand(brush.bounds.maximum);
+        }
+    }
+    for (const Patch& patch : patches) {
+        if (patch.entityId == entityId && patch.bounds.valid()) {
+            bounds.expand(patch.bounds.minimum);
+            bounds.expand(patch.bounds.maximum);
+        }
+    }
+    return bounds;
 }
 
 Entity& MapDocument::addEntity(Entity entity) {
@@ -1084,6 +1987,9 @@ bool MapDocument::removeEntity(int id) {
     brushes.erase(std::remove_if(brushes.begin(), brushes.end(),
                                  [id](const Brush& brush) { return brush.entityId == id; }),
                   brushes.end());
+    patches.erase(std::remove_if(patches.begin(), patches.end(),
+                                 [id](const Patch& patch) { return patch.entityId == id; }),
+                  patches.end());
     return true;
 }
 
@@ -1200,6 +2106,71 @@ std::string saveMapToString(const MapDocument& document) {
                      << formatVec3(face.vAxis) << " " << formatFloat(face.vOffset) << " ] "
                      << formatFloat(face.rotation) << " " << formatFloat(face.uScale) << " "
                      << formatFloat(face.vScale);
+                if (face.displacement.enabled) {
+                    const Displacement& disp = face.displacement;
+                    const int size = disp.gridSize();
+                    side << "\ndispinfo\n{\n";
+                    side << "\"power\" \"" << disp.power << "\"\n";
+                    side << "\"startposition\" \"[" << formatVec3(disp.startPosition) << "]\"\n";
+                    side << "\"flags\" \"" << disp.flags << "\"\n";
+                    side << "\"elevation\" \"" << formatFloat(disp.elevation) << "\"\n";
+                    side << "\"subdiv\" \"" << disp.subdiv << "\"\n";
+                    auto writeRows = [&](const char* block, auto&& appendValue) {
+                        side << block << "\n{\n";
+                        for (int row = 0; row < size; ++row) {
+                            side << "\"row" << row << "\" \"";
+                            for (int col = 0; col < size; ++col) {
+                                const size_t index = static_cast<size_t>(row * size + col);
+                                if (col > 0) {
+                                    side << ' ';
+                                }
+                                appendValue(index, side);
+                            }
+                            side << "\"\n";
+                        }
+                        side << "}\n";
+                    };
+                    if (disp.normals.size() >= static_cast<size_t>(size * size)) {
+                        writeRows("normals", [&](size_t index, std::ostream& os) {
+                            const Vec3& normal = disp.normals[index];
+                            os << formatFloat(normal.x) << ' ' << formatFloat(normal.y) << ' '
+                               << formatFloat(normal.z);
+                        });
+                    }
+                    if (disp.distances.size() >= static_cast<size_t>(size * size)) {
+                        writeRows("distances", [&](size_t index, std::ostream& os) {
+                            os << formatFloat(disp.distances[index]);
+                        });
+                    }
+                    if (disp.alphas.size() >= static_cast<size_t>(size * size)) {
+                        writeRows("alphas", [&](size_t index, std::ostream& os) {
+                            os << formatFloat(disp.alphas[index]);
+                        });
+                    }
+                    if (!disp.triangleTags.empty()) {
+                        const int rowWidth = (size - 1) * 2;
+                        side << "triangle_tags\n{\n";
+                        for (int row = 0; row + 1 < size; ++row) {
+                            side << "\"row" << row << "\" \"";
+                            for (int col = 0; col < rowWidth; ++col) {
+                                const size_t index = static_cast<size_t>(row * rowWidth + col);
+                                if (col > 0) {
+                                    side << ' ';
+                                }
+                                side << (index < disp.triangleTags.size()
+                                             ? disp.triangleTags[index]
+                                             : 0);
+                            }
+                            side << "\"\n";
+                        }
+                        side << "}\n";
+                    }
+                    for (const auto& [key, value] : disp.extraRows) {
+                        side << '"' << sanitizePropertyValue(key) << "\" \""
+                             << sanitizePropertyValue(value) << "\"\n";
+                    }
+                    side << "}";
+                }
                 sideLines.push_back(side.str());
             }
             if (sideLines.empty()) {
@@ -1211,6 +2182,30 @@ std::string saveMapToString(const MapDocument& document) {
                 out << side << "\n";
             }
             out << "}\n";
+        }
+        for (const Patch& patch : document.patches) {
+            if (patch.entityId != entity->id) {
+                continue;
+            }
+            out << "{\n";
+            out << (patch.patchDef3 ? "patchDef3\n" : "patchDef2\n");
+            out << "{\n";
+            out << sanitizeTextureName(patch.texture.empty() ? kUnassignedTexture : patch.texture)
+                << "\n";
+            out << "( " << patch.width << " " << patch.height << " 0 0 0";
+            if (patch.patchDef3) {
+                out << " " << patch.subdivX << " " << patch.subdivY;
+            }
+            out << " )\n(\n";
+            for (const auto& row : patch.points) {
+                out << "( ";
+                for (const PatchControlPoint& point : row) {
+                    out << "( " << formatVec3(point.position) << " " << formatFloat(point.u)
+                        << " " << formatFloat(point.v) << " ) ";
+                }
+                out << ")\n";
+            }
+            out << ")\n}\n}\n";
         }
         out << "}\n\n";
     }

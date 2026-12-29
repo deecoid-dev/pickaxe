@@ -26,6 +26,7 @@ struct Vec2 {
     Vec2 operator*(float s) const { return {x * s, y * s}; }
     Vec2& operator+=(const Vec2& o) { x += o.x; y += o.y; return *this; }
     Vec2& operator-=(const Vec2& o) { x -= o.x; y -= o.y; return *this; }
+    bool operator==(const Vec2& o) const { return x == o.x && y == o.y; }
 };
 
 inline float dot(const Vec2& a, const Vec2& b) { return a.x * b.x + a.y * b.y; }
@@ -51,6 +52,7 @@ struct Vec3 {
     Vec3& operator*=(float s) { x *= s; y *= s; z *= s; return *this; }
     float& operator[](int index) { return (&x)[index]; }
     float operator[](int index) const { return (&x)[index]; }
+    bool operator==(const Vec3& o) const { return x == o.x && y == o.y && z == o.z; }
 };
 
 inline Vec3 operator*(float s, const Vec3& v) { return v * s; }
@@ -127,9 +129,15 @@ struct AABB {
         return valid() ? maximum - minimum : Vec3{0.0f, 0.0f, 0.0f};
     }
     float radius() const { return valid() ? length(size()) * 0.5f : 0.0f; }
+    bool operator==(const AABB& o) const { return minimum == o.minimum && maximum == o.maximum; }
 };
 
 // Returns vertices of a convex polygon in counter-clockwise order around the normal.
 void sortPolygon(std::vector<Vec3>& points, const Vec3& normal);
+
+// Triangulates a simple polygon (convex or concave) lying on a plane. Returns
+// indices into the polygon vertex list.
+std::vector<int> triangulatePolygon(const std::vector<Vec3>& polygon, const Vec3& normal);
+bool pointInTriangle2D(const Vec2& point, const Vec2& a, const Vec2& b, const Vec2& c);
 
 } // namespace px

@@ -268,6 +268,297 @@ void testRotateBrush() {
           "reverse rotation restores the footprint");
 }
 
+bool nearly(float a, float b, float epsilon = 0.01f) {
+    return std::fabs(a - b) <= epsilon;
+}
+
+void testConcavePolygonTriangulation() {
+    const std::vector<Vec3> lShape = {
+        {0.0f, 0.0f, 0.0f}, {4.0f, 0.0f, 0.0f}, {4.0f, 1.0f, 0.0f},
+        {1.0f, 1.0f, 0.0f}, {1.0f, 4.0f, 0.0f}, {0.0f, 4.0f, 0.0f},
+    };
+    const std::vector<int> indices = triangulatePolygon(lShape, Vec3{0.0f, 0.0f, 1.0f});
+    check(indices.size() == 12, "concave L polygon triangulates into 4 triangles");
+    float area = 0.0f;
+    bool coversInside = false;
+    bool coversNotch = false;
+    for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+        const int ia = indices[i];
+        const int ib = indices[i + 1];
+        const int ic = indices[i + 2];
+        if (ia < 0 || ib < 0 || ic < 0 || ia >= 6 || ib >= 6 || ic >= 6) {
+            check(false, "concave triangulation indices are in range");
+            continue;
+        }
+        const Vec3& a = lShape[static_cast<size_t>(ia)];
+        const Vec3& b = lShape[static_cast<size_t>(ib)];
+        const Vec3& c = lShape[static_cast<size_t>(ic)];
+        area += std::fabs(cross(b - a, c - a).z) * 0.5f;
+        if (pointInTriangle2D(Vec2{0.5f, 0.5f}, Vec2{a.x, a.y}, Vec2{b.x, b.y},
+                              Vec2{c.x, c.y})) {
+            coversInside = true;
+        }
+        if (pointInTriangle2D(Vec2{3.0f, 3.0f}, Vec2{a.x, a.y}, Vec2{b.x, b.y},
+                              Vec2{c.x, c.y})) {
+            coversNotch = true;
+        }
+    }
+    check(nearly(area, 7.0f, 0.001f), "concave triangulation preserves polygon area");
+    check(coversInside, "concave triangulation covers the solid corner");
+    check(!coversNotch, "concave triangulation leaves the notch empty");
+
+    check(pointInTriangle2D(Vec2{1.0f, 1.0f}, Vec2{0.0f, 0.0f}, Vec2{4.0f, 0.0f},
+                            Vec2{0.0f, 4.0f}),
+          "point in triangle works on a CCW triangle");
+    check(pointInTriangle2D(Vec2{1.0f, 1.0f}, Vec2{0.0f, 0.0f}, Vec2{0.0f, 4.0f},
+                            Vec2{4.0f, 0.0f}),
+          "point in triangle works on a CW triangle");
+}
+
+void testInvalidBrushStillRenderable() {
+    Brush box = makeBoxBrush({0.0f, 0.0f, 0.0f}, {64.0f, 64.0f, 64.0f}, 1, "stone");
+    Face degenerate;
+    degenerate.p0 = {0.0f, 0.0f, 0.0f};
+    degenerate.p1 = {16.0f, 0.0f, 0.0f};
+    degenerate.p2 = {32.0f, 0.0f, 0.0f};
+    degenerate.texture = "stone";
+    box.faces.push_back(degenerate);
+
+    const bool rebuiltValid = rebuildBrush(box);
+    check(!rebuiltValid, "brush with a degenerate side is not valid");
+    check(!box.valid, "invalid brush keeps valid=false");
+    size_t polygonCount = 0;
+    for (const Face& face : box.faces) {
+        if (face.polygon.size() >= 3) {
+            ++polygonCount;
+        }
+    }
+    check(polygonCount == 6, "valid sides of an invalid brush still have polygons");
+    check(box.bounds.valid() && nearly(box.bounds.maximum.x, 64.0f) &&
+              nearly(box.bounds.maximum.z, 64.0f),
+          "invalid brush still computes bounds from usable faces");
+    check(isPointInsideBrushFootprint(box, Vec2{32.0f, 32.0f}),
+          "invalid brush remains pickable in Top view");
+    check(!isPointInsideBrushFootprint(box, Vec2{-8.0f, 32.0f}),
+          "invalid brush picking rejects points outside its footprint");
+}
+
+void testPatchRoundTrip() {
+    MapDocument document;
+    document.newDocument();
+    const int worldId = document.worldEntityId();
+
+    Patch patch;
+    patch.texture = "brick01";
+    patch.width = 3;
+    patch.height = 3;
+    patch.points.assign(3, std::vector<PatchControlPoint>(3));
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            PatchControlPoint& point = patch.points[static_cast<size_t>(row)]
+                                                 [static_cast<size_t>(col)];
+            point.position = {static_cast<float>(col * 32),
+                              static_cast<float>(row * 32),
+                              (col == 1 || row == 1) ? 16.0f : 0.0f};
+            point.u = static_cast<float>(col * 64);
+            point.v = static_cast<float>(row * 64);
+        }
+    }
+    Patch& added = document.addPatch(std::move(patch), worldId);
+    check(added.valid, "created patch is valid");
+    check(added.tessCols == 5 && added.tessRows == 5, "3x3 patch tessellates to 5x5");
+    check(added.vertices.size() == 25, "patch vertex count");
+    check(added.triangleIndices.size() == 4 * 4 * 6, "patch triangle index count");
+    check(added.bounds.valid(), "patch has bounds");
+
+    Patch def3;
+    def3.texture = "metal";
+    def3.width = 3;
+    def3.height = 3;
+    def3.patchDef3 = true;
+    def3.subdivX = 3;
+    def3.subdivY = 2;
+    def3.points.assign(3, std::vector<PatchControlPoint>(3));
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            PatchControlPoint& point = def3.points[static_cast<size_t>(row)]
+                                                  [static_cast<size_t>(col)];
+            point.position = {static_cast<float>(100 + col * 16),
+                              static_cast<float>(row * 16), 0.0f};
+            point.u = static_cast<float>(col * 8);
+            point.v = static_cast<float>(row * 8);
+        }
+    }
+    Patch& addedDef3 = document.addPatch(std::move(def3), worldId);
+    check(addedDef3.valid, "patchDef3 is valid");
+    check(addedDef3.tessCols == 4 && addedDef3.tessRows == 3,
+          "patchDef3 honours explicit subdivision");
+
+    Patch& first = document.patches.front();
+    fitPatchTexture(first, 64, 32);
+    check(nearly(first.points.front().front().u, 0.0f) &&
+              nearly(first.points.front().back().u, 64.0f) &&
+              nearly(first.points.back().front().v, 32.0f),
+          "fitPatchTexture maps control UVs to texture dimensions");
+
+    const std::string text = saveMapToString(document);
+    check(text.find("patchDef2") != std::string::npos, "patchDef2 is written");
+    check(text.find("patchDef3") != std::string::npos, "patchDef3 is written");
+
+    MapParseResult loaded = parseMapText(text);
+    if (!loaded.ok) {
+        std::printf("  patch map error: %s\n", loaded.error.c_str());
+    }
+    check(loaded.ok, "map with patches parses again");
+    if (loaded.ok) {
+        check(loaded.document.patches.size() == 2, "roundtrip patch count");
+        if (loaded.document.patches.size() == 2) {
+            const Patch& loaded2 = loaded.document.patches[0];
+            const Patch& loaded3 = loaded.document.patches[1];
+            check(loaded2.texture == "brick01", "roundtrip patchDef2 texture");
+            check(loaded2.width == 3 && loaded2.height == 3, "roundtrip patchDef2 dimensions");
+            check(loaded2.points.size() == 3 && loaded2.points[0].size() == 3,
+                  "roundtrip patchDef2 control grid");
+            check(nearly(loaded2.points[1][1].position.z, 16.0f),
+                  "roundtrip patch control point position");
+            check(nearly(loaded2.points[0][2].u, 64.0f),
+                  "roundtrip patch control point UV");
+            check(loaded2.valid && loaded2.vertices.size() == 25,
+                  "roundtrip patchDef2 retessellates");
+            check(loaded3.patchDef3 && loaded3.subdivX == 3 && loaded3.subdivY == 2,
+                  "roundtrip patchDef3 subdivision");
+            check(loaded3.tessCols == 4 && loaded3.tessRows == 3,
+                  "roundtrip patchDef3 tessellation");
+        }
+        check(saveMapToString(loaded.document) == text, "patch serialization is deterministic");
+    }
+}
+
+void testDisplacementRoundTrip() {
+    MapDocument document;
+    document.newDocument();
+    const int worldId = document.worldEntityId();
+    Brush box = makeBoxBrush({0.0f, 0.0f, 0.0f}, {128.0f, 128.0f, 128.0f}, worldId,
+                             "floor");
+    check(box.valid, "displacement test box is valid");
+    Face* topFace = nullptr;
+    for (Face& face : box.faces) {
+        if (face.normal.z > 0.9f) {
+            topFace = &face;
+            break;
+        }
+    }
+    check(topFace != nullptr, "box has a top face");
+    if (topFace == nullptr) {
+        return;
+    }
+    makeFaceDisplacement(*topFace, 2);
+    check(topFace->displacement.enabled, "makeFaceDisplacement enables displacement");
+    check(topFace->displacement.gridPoints.size() == 25, "power 2 displacement is 5x5");
+    offsetFaceDisplacement(*topFace, 16.0f);
+    topFace->displacement.distances[0] = 32.0f;
+    topFace->displacement.alphas[1] = 0.5f;
+    topFace->displacement.triangleTags[0] = 1;
+    topFace->displacement.rebuild(*topFace);
+    rebuildBrush(box);
+    check(box.valid, "brush with displacement is valid");
+    check(box.bounds.maximum.z > 140.0f, "displacement expands brush bounds");
+
+    document.addBrush(std::move(box), worldId);
+    const std::string text = saveMapToString(document);
+    check(text.find("dispinfo") != std::string::npos, "dispinfo block is written");
+    check(text.find("triangle_tags") != std::string::npos, "dispinfo triangle tags written");
+
+    MapParseResult loaded = parseMapText(text);
+    if (!loaded.ok) {
+        std::printf("  displacement map error: %s\n", loaded.error.c_str());
+    }
+    check(loaded.ok, "map with displacement parses again");
+    if (loaded.ok && !loaded.document.brushes.empty()) {
+        bool found = false;
+        for (const Face& face : loaded.document.brushes.front().faces) {
+            if (!face.displacement.enabled) {
+                continue;
+            }
+            found = true;
+            check(face.displacement.power == 2, "roundtrip displacement power");
+            check(face.displacement.distances.size() == 25, "roundtrip displacement distances");
+            check(nearly(face.displacement.distances[0], 32.0f), "roundtrip displacement offset");
+            check(nearly(face.displacement.distances[5], 16.0f),
+                  "roundtrip displacement uniform offset");
+            check(nearly(face.displacement.alphas[1], 0.5f), "roundtrip displacement alphas");
+            check(face.displacement.triangleTags[0] == 1, "roundtrip displacement triangle tags");
+            check(face.displacement.gridPoints.size() == 25, "roundtrip displacement mesh");
+            check(face.displacement.triangleIndices.size() == 96,
+                  "roundtrip displacement triangles");
+            check(face.displacement.bounds.valid() && face.displacement.bounds.maximum.z > 140.0f,
+                  "roundtrip displacement bounds");
+        }
+        check(found, "roundtrip finds displaced face");
+    }
+}
+
+void testEntityTransformsWithGeometry() {
+    MapDocument document;
+    document.newDocument();
+    Entity entity;
+    entity.setProperty("classname", "func_wall");
+    setEntityOrigin(entity, Vec3{0.0f, 0.0f, 0.0f});
+    Entity& added = document.addEntity(std::move(entity));
+    const int entityId = added.id;
+
+    Brush box = makeBoxBrush({0.0f, 0.0f, 0.0f}, {32.0f, 32.0f, 32.0f}, entityId,
+                             "stone");
+    document.addBrush(std::move(box), entityId);
+
+    Patch patch;
+    patch.texture = "stone";
+    patch.width = 3;
+    patch.height = 3;
+    patch.points.assign(3, std::vector<PatchControlPoint>(3));
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            PatchControlPoint& point = patch.points[static_cast<size_t>(row)]
+                                                 [static_cast<size_t>(col)];
+            point.position = {static_cast<float>(col * 16),
+                              static_cast<float>(row * 16), 0.0f};
+        }
+    }
+    document.addPatch(std::move(patch), entityId);
+    check(document.entityHasBrushes(entityId), "entity owns brush geometry");
+    check(document.entityHasPatches(entityId), "entity owns patch geometry");
+    const AABB entityBox = document.entityBounds(entityId);
+    check(entityBox.valid() && nearly(entityBox.maximum.z, 32.0f),
+          "entity bounds include brushes and patches");
+
+    translateEntity(document, entityId, Vec3{10.0f, 20.0f, 30.0f});
+    Vec3 origin;
+    check(parseEntityOrigin(*document.entityById(entityId), origin) && nearly(origin.x, 10.0f) &&
+              nearly(origin.y, 20.0f) && nearly(origin.z, 30.0f),
+          "translateEntity moves entity origin");
+    check(nearly(document.brushes.front().bounds.minimum.x, 10.0f) &&
+              nearly(document.brushes.front().bounds.minimum.z, 30.0f),
+          "translateEntity moves attached brushes");
+    check(nearly(document.patches.front().bounds.minimum.x, 10.0f) &&
+              nearly(document.patches.front().bounds.minimum.y, 20.0f),
+          "translateEntity moves attached patches");
+
+    rotateEntity(document, entityId, Vec3{10.0f, 20.0f, 30.0f}, Vec3{0.0f, 0.0f, 1.0f},
+                 90.0f);
+    const AABB rotatedBrush = document.brushes.front().bounds;
+    check(rotatedBrush.valid() && nearly(rotatedBrush.minimum.x, -22.0f) &&
+              nearly(rotatedBrush.maximum.x, 10.0f) && nearly(rotatedBrush.minimum.y, 20.0f) &&
+              nearly(rotatedBrush.maximum.y, 52.0f),
+          "rotateEntity rotates attached brushes around the pivot");
+    const AABB rotatedPatch = document.patches.front().bounds;
+    check(rotatedPatch.valid() && nearly(rotatedPatch.minimum.x, -22.0f) &&
+              nearly(rotatedPatch.maximum.y, 52.0f),
+          "rotateEntity rotates attached patches around the pivot");
+    check(parseEntityOrigin(*document.entityById(entityId), origin) && nearly(origin.x, 10.0f) &&
+              nearly(origin.y, 20.0f) && nearly(origin.z, 30.0f),
+          "rotateEntity keeps an on-pivot origin fixed");
+}
+
 } // namespace
 
 int main() {
@@ -278,6 +569,11 @@ int main() {
     testBadMap();
     testRayPick();
     testRotateBrush();
+    testConcavePolygonTriangulation();
+    testInvalidBrushStillRenderable();
+    testPatchRoundTrip();
+    testDisplacementRoundTrip();
+    testEntityTransformsWithGeometry();
 
     if (g_failures == 0) {
         std::printf("All map tests passed.\n");

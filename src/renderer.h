@@ -24,6 +24,8 @@ struct SceneRenderState {
     int hoveredFace = -1;
     int selectedEntityId = 0;
     int hoveredEntityId = 0;
+    int selectedPatchId = 0;
+    int hoveredPatchId = 0;
     bool showGrid = true;
 };
 
@@ -35,6 +37,7 @@ private:
     void drawBackground(const ViewportRect& rect);
     void drawGrid(const SceneRenderState& state);
     void drawBrushes(const SceneRenderState& state);
+    void drawPatches(const SceneRenderState& state);
     void drawEntities(const SceneRenderState& state);
 };
 

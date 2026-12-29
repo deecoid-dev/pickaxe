@@ -136,4 +136,141 @@ void sortPolygon(std::vector<Vec3>& points, const Vec3& normal) {
     });
 }
 
+bool pointInTriangle2D(const Vec2& point, const Vec2& a, const Vec2& b, const Vec2& c) {
+    const float area = cross(b - a, c - a);
+    if (std::fabs(area) < 1e-8f) {
+        return false;
+    }
+    const float d1 = cross(b - a, point - a);
+    const float d2 = cross(c - b, point - b);
+    const float d3 = cross(a - c, point - c);
+    if (area > 0.0f) {
+        return d1 >= -1e-5f && d2 >= -1e-5f && d3 >= -1e-5f;
+    }
+    return d1 <= 1e-5f && d2 <= 1e-5f && d3 <= 1e-5f;
+}
+
+std::vector<int> triangulatePolygon(const std::vector<Vec3>& polygon, const Vec3& normal) {
+    std::vector<int> indices;
+    const int count = static_cast<int>(polygon.size());
+    if (count < 3) {
+        return indices;
+    }
+    if (count == 3) {
+        indices = {0, 1, 2};
+        return indices;
+    }
+
+    Vec3 helper{0.0f, 0.0f, 1.0f};
+    if (std::fabs(normal.z) > 0.95f) {
+        helper = Vec3{0.0f, 1.0f, 0.0f};
+    }
+    const Vec3 u = normalize(cross(helper, normal));
+    const Vec3 v = cross(normal, u);
+    // The polygon is already in boundary order. Sorting it by angle around the
+    // centroid would scramble concave shapes into self-intersecting ones.
+    std::vector<Vec2> projected;
+    projected.reserve(polygon.size());
+    for (const Vec3& point : polygon) {
+        projected.emplace_back(dot(point, u), dot(point, v));
+    }
+
+    float area = 0.0f;
+    for (int i = 0; i < count; ++i) {
+        const Vec2& a = projected[static_cast<size_t>(i)];
+        const Vec2& b = projected[static_cast<size_t>((i + 1) % count)];
+        area += cross(a, b);
+    }
+    const bool positive = area >= 0.0f;
+
+    std::vector<int> remaining(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        remaining[static_cast<size_t>(i)] = i;
+    }
+    indices.reserve(static_cast<size_t>((count - 2) * 3));
+    int guard = 0;
+    while (remaining.size() > 3 && guard++ < count * count * 2) {
+        bool clipped = false;
+        const int size = static_cast<int>(remaining.size());
+        for (int i = 0; i < size; ++i) {
+            const int prev = remaining[static_cast<size_t>((i + size - 1) % size)];
+            const int curr = remaining[static_cast<size_t>(i)];
+            const int next = remaining[static_cast<size_t>((i + 1) % size)];
+            const Vec2& a = projected[static_cast<size_t>(prev)];
+            const Vec2& b = projected[static_cast<size_t>(curr)];
+            const Vec2& c = projected[static_cast<size_t>(next)];
+            const float corner = cross(b - a, c - b);
+            const bool convex = positive ? corner >= -1e-6f : corner <= 1e-6f;
+            if (!convex) {
+                continue;
+            }
+            bool containsOther = false;
+            for (int j = 0; j < size; ++j) {
+                const int candidate = remaining[static_cast<size_t>(j)];
+                if (candidate == prev || candidate == curr || candidate == next) {
+                    continue;
+                }
+                if (pointInTriangle2D(projected[static_cast<size_t>(candidate)], a, b, c)) {
+                    containsOther = true;
+                    break;
+                }
+            }
+            if (containsOther) {
+                continue;
+            }
+            if (positive) {
+                indices.push_back(prev);
+                indices.push_back(curr);
+                indices.push_back(next);
+            } else {
+                indices.push_back(next);
+                indices.push_back(curr);
+                indices.push_back(prev);
+            }
+            remaining.erase(remaining.begin() + i);
+            clipped = true;
+            break;
+        }
+        if (!clipped) {
+            break;
+        }
+    }
+    if (remaining.size() == 3) {
+        if (positive) {
+            indices.push_back(remaining[0]);
+            indices.push_back(remaining[1]);
+            indices.push_back(remaining[2]);
+        } else {
+            indices.push_back(remaining[2]);
+            indices.push_back(remaining[1]);
+            indices.push_back(remaining[0]);
+        }
+    } else if (remaining.size() > 3) {
+        // Collinear / overlapping corners can stall ear clipping; fan what is
+        // left so the polygon still has complete coverage.
+        const int base = remaining.front();
+        for (size_t i = 1; i + 1 < remaining.size(); ++i) {
+            if (positive) {
+                indices.push_back(base);
+                indices.push_back(remaining[i]);
+                indices.push_back(remaining[i + 1]);
+            } else {
+                indices.push_back(remaining[i + 1]);
+                indices.push_back(remaining[i]);
+                indices.push_back(base);
+            }
+        }
+    }
+    if (indices.size() < static_cast<size_t>((count - 2) * 3)) {
+        // Last resort for degenerate geometry: fan the whole polygon.
+        indices.clear();
+        for (int i = 1; i + 1 < count; ++i) {
+            indices.push_back(0);
+            indices.push_back(i);
+            indices.push_back(i + 1);
+        }
+    }
+    return indices;
+}
+
 } // namespace px
