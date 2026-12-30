@@ -266,10 +266,13 @@ private:
     Vec2 boxDragCurrent_;
     bool moveActive_ = false;
     bool movePatch_ = false;
+    bool moveEntity_ = false;
+    int moveEntityId_ = 0;
     Vec2 moveStartSnapped_;
     Vec2 moveDelta_;
     Brush moveOriginal_;
     Patch movePatchOriginal_;
+    MapDocument moveEntityOriginal_;
     bool moveHistoryPushed_ = false;
     bool cursorIn2D_ = false;
     Vec2 cursorWorld2D_;
@@ -344,6 +347,7 @@ private:
     char entityClassnameEdit_[128] = {};
     float entityOriginEdit_[3] = {0.0f, 0.0f, 0.0f};
     bool entityEditHistoryPushed_ = false;
+    bool entityOriginEditActive_ = false;
     char newEntityPropertyKey_[128] = {};
     char newEntityPropertyValue_[256] = {};
     int displacementPower_ = 2;

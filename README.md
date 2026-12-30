@@ -39,7 +39,7 @@ The focus is deliberately narrow: draw boxes, apply textures and save clean Valv
 - **Transform gizmos**: the Move tool (`M`) shows X/Y/Z arrows and an XY handle in the 3D view; the Rotate tool (`R`) shows axis rings. Both snap to the grid, and rotation uses 15-degree steps (`Shift` for finer control). Gizmos work on brushes, patches and entities; entity transforms move attached brush/patch geometry with the entity origin.
 - **Texture workflow**: import images (`Ctrl+I`, `File > Import Textures`, or drag-and-drop), click a texture, then apply it to a selected face, brush or patch (`Ctrl+T`). Fit, reset UV, or make a selection bare.
 - **Texture library**: images are copied into `<exe>/textures`, scanned recursively at startup and resolved case-insensitively by texture stem. PNG is the primary format; the loader also accepts JPG, TGA, BMP, GIF, PSD, HDR and PNM through `stb_image`.
-- **Entity spawning and properties**: press `Ctrl+E` (or `Tools > Spawn Entity`) to spawn a point entity anywhere. Type any class name manually or pick a template from Half-Life 1, Quake or Half-Life 2. Entity markers are visible in both views and can be selected, moved, renamed or deleted. The right panel edits the class name, origin and arbitrary key/value properties (add, rename, edit, delete). Any selected world brush can be turned into a `func_wall` brush entity or moved back to worldspawn.
+- **Entity spawning and properties**: press `Ctrl+E` (or `Tools > Spawn Entity`) to spawn a point entity anywhere. Type any class name manually or pick a template from Half-Life 1, Quake or Half-Life 2. Entity markers are visible in both views and can be selected, dragged on the grid in the Top view, moved with the 3D gizmo, renamed or deleted. The right panel edits the class name, origin and arbitrary key/value properties (add, rename, edit, delete). Any selected world brush can be turned into a `func_wall` brush entity or moved back to worldspawn.
 - **Patches and displacements**: Quake `patchDef2`/`patchDef3` Bezier patches are parsed, tessellated, rendered, pickable and saved; create a default 3x3 patch from the toolbar, apply/fit textures, duplicate, move, rotate or delete it. Valve-style `dispinfo` blocks on brush faces are parsed and saved, rendered as tessellated meshes, pickable, and editable from the face panel (create, raise/lower, scale, reset, remove). Unknown dispinfo rows are preserved.
 - **Map I/O**: reads Valve 220 and classic Quake side syntax plus patches and displacements, and always writes Valve 220. Entities, key/value pairs, patches, displacements and unknown entity properties are preserved.
 - **Dual viewport**: a quick Top (2D) view for geometry plus a textured 3D view with a fly camera. The splitter between them can be dragged.
@@ -104,7 +104,7 @@ Or launch `build\Pickaxe.exe` directly to start with an empty editor.
 - Middle-drag, right-drag or `Alt`+left-drag pans.
 - Mouse wheel zooms around the cursor.
 - With the Box tool, left-drag creates a brush.
-- With the Select or Move tool, left-drag moves a brush on the grid.
+- With the Select or Move tool, left-drag moves a brush, patch or entity on the grid.
 - With the Rotate tool, drag around a brush to rotate it around Z in 15-degree steps (`Shift` uses 1-degree steps).
 
 ### 3D view

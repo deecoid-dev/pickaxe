@@ -443,6 +443,7 @@ void App::updateSelectionValidity() {
             selectedEntityId_ = 0;
             entityEditId_ = 0;
             entityEditHistoryPushed_ = false;
+            entityOriginEditActive_ = false;
         }
     }
     if (hoveredBrushId_ != 0 && map_.brushById(hoveredBrushId_) == nullptr) {
@@ -531,7 +532,7 @@ void App::handleGlobalShortcuts(bool modalOpen) {
     }
     if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_M, false)) {
         tool_ = Tool::Move;
-        setStatus("Move tool - drag a gizmo axis in the 3D view.");
+        setStatus("Move tool - drag in the Top view or use the gizmo axes in 3D.");
     }
     if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_R, false)) {
         tool_ = Tool::Rotate;
@@ -734,7 +735,7 @@ void App::drawToolbar(float top, float height, float windowWidth) {
                 setStatus("Select tool.");
                 break;
             case Tool::Move:
-                setStatus("Move tool - drag a gizmo axis in the 3D view.");
+                setStatus("Move tool - drag in the Top view or use the gizmo axes in 3D.");
                 break;
             case Tool::Rotate:
                 setStatus("Rotate tool - drag a gizmo ring in the 3D view.");
@@ -1412,6 +1413,7 @@ void App::selectBrush(int brushId, int faceIndex) {
     selectedPatchId_ = 0;
     entityEditId_ = 0;
     entityEditHistoryPushed_ = false;
+    entityOriginEditActive_ = false;
     patchEditHistoryPushed_ = false;
     validateSelectedFace();
 }
@@ -1427,6 +1429,7 @@ void App::selectEntity(int entityId) {
     selectedPatchId_ = 0;
     entityEditId_ = 0;
     entityEditHistoryPushed_ = false;
+    entityOriginEditActive_ = false;
     patchEditHistoryPushed_ = false;
 }
 
@@ -1441,6 +1444,7 @@ void App::selectPatch(int patchId) {
     selectedEntityId_ = 0;
     entityEditId_ = 0;
     entityEditHistoryPushed_ = false;
+    entityOriginEditActive_ = false;
     patchEditHistoryPushed_ = false;
 }
 
@@ -1451,6 +1455,7 @@ void App::clearSelection() {
     selectedPatchId_ = 0;
     entityEditId_ = 0;
     entityEditHistoryPushed_ = false;
+    entityOriginEditActive_ = false;
     patchEditHistoryPushed_ = false;
 }
 
@@ -1658,6 +1663,7 @@ void App::restoreSelection(const HistoryEntry& entry) {
     selectedPatchId_ = entry.selectedPatchId;
     entityEditId_ = 0;
     entityEditHistoryPushed_ = false;
+    entityOriginEditActive_ = false;
     patchEditHistoryPushed_ = false;
     hoveredBrushId_ = 0;
     hoveredFace_ = -1;
@@ -2282,11 +2288,19 @@ void App::interact2D(const ViewportRect& rect, bool hovered) {
     }
 
     if (moveActive_) {
-        const bool targetExists = movePatch_ ? map_.patchById(movePatchOriginal_.id) != nullptr
-                                             : map_.brushById(moveOriginal_.id) != nullptr;
+        bool targetExists = false;
+        if (moveEntity_) {
+            targetExists = map_.entityById(moveEntityId_) != nullptr;
+        } else if (movePatch_) {
+            targetExists = map_.patchById(movePatchOriginal_.id) != nullptr;
+        } else {
+            targetExists = map_.brushById(moveOriginal_.id) != nullptr;
+        }
         if (!targetExists) {
             moveActive_ = false;
             movePatch_ = false;
+            moveEntity_ = false;
+            moveEntityId_ = 0;
         }
     }
 
@@ -2347,6 +2361,14 @@ void App::interact2D(const ViewportRect& rect, bool hovered) {
                 if (const Entity* entity = map_.entityById(entityHit)) {
                     setStatus("Selected entity #" + std::to_string(entity->id) + " (" +
                                   entity->classname() + ").");
+                    moveActive_ = true;
+                    moveEntity_ = true;
+                    moveEntityId_ = entity->id;
+                    movePatch_ = false;
+                    moveEntityOriginal_ = map_;
+                    moveStartSnapped_ = snapPoint(cursorWorld2D_);
+                    moveDelta_ = Vec2(0.0f, 0.0f);
+                    moveHistoryPushed_ = false;
                 }
             } else {
                 const int patchHit = pickPatch2D(cursorWorld2D_);
@@ -2403,11 +2425,15 @@ void App::interact2D(const ViewportRect& rect, bool hovered) {
         if (std::fabs(delta.x - moveDelta_.x) > 0.001f ||
             std::fabs(delta.y - moveDelta_.y) > 0.001f) {
             if (!moveHistoryPushed_) {
-                beginEdit(movePatch_ ? "Move patch" : "Move brush");
+                beginEdit(moveEntity_ ? "Move entity"
+                                      : (movePatch_ ? "Move patch" : "Move brush"));
                 moveHistoryPushed_ = true;
             }
             moveDelta_ = delta;
-            if (movePatch_) {
+            if (moveEntity_) {
+                map_ = moveEntityOriginal_;
+                translateEntity(map_, moveEntityId_, Vec3{delta.x, delta.y, 0.0f});
+            } else if (movePatch_) {
                 if (Patch* patch = map_.patchById(movePatchOriginal_.id)) {
                     *patch = movePatchOriginal_;
                     translatePatch(*patch, Vec3{delta.x, delta.y, 0.0f});
@@ -2428,15 +2454,22 @@ void App::interact2D(const ViewportRect& rect, bool hovered) {
             moveActive_ = false;
             moveHistoryPushed_ = false;
             if (moved) {
-                const int movedId =
-                    movePatch_ ? movePatchOriginal_.id : moveOriginal_.id;
-                setStatus(std::string(movePatch_ ? "Moved patch #" : "Moved brush #") +
+                const int movedId = moveEntity_
+                                        ? moveEntityId_
+                                        : (movePatch_ ? movePatchOriginal_.id
+                                                      : moveOriginal_.id);
+                const char* movedKind = moveEntity_
+                                            ? "entity"
+                                            : (movePatch_ ? "patch" : "brush");
+                setStatus(std::string("Moved ") + movedKind + " #" +
                               std::to_string(movedId) + " by " +
                               compactNumber(moveDelta_.x) + ", " +
                               compactNumber(moveDelta_.y) + " units.",
                           ToastKind::Success);
             }
             movePatch_ = false;
+            moveEntity_ = false;
+            moveEntityId_ = 0;
             moveDelta_ = Vec2(0.0f, 0.0f);
         }
     }
@@ -4117,7 +4150,9 @@ bool App::cancelActiveTransforms() {
         cancelled = true;
     }
     if (moveActive_) {
-        if (movePatch_) {
+        if (moveEntity_) {
+            map_ = moveEntityOriginal_;
+        } else if (movePatch_) {
             if (Patch* patch = map_.patchById(movePatchOriginal_.id)) {
                 *patch = movePatchOriginal_;
             }
@@ -4129,6 +4164,8 @@ bool App::cancelActiveTransforms() {
         }
         moveActive_ = false;
         movePatch_ = false;
+        moveEntity_ = false;
+        moveEntityId_ = 0;
         moveHistoryPushed_ = false;
         moveDelta_ = Vec2(0.0f, 0.0f);
         cancelled = true;
@@ -4423,6 +4460,15 @@ void App::drawPropertiesPanel(float height) {
                 newEntityPropertyKey_[0] = '\0';
                 newEntityPropertyValue_[0] = '\0';
                 entityEditHistoryPushed_ = false;
+                entityOriginEditActive_ = false;
+            } else if (!entityOriginEditActive_) {
+                Vec3 origin;
+                if (!parseEntityOrigin(*selectedEntity, origin)) {
+                    origin = {};
+                }
+                entityOriginEdit_[0] = origin.x;
+                entityOriginEdit_[1] = origin.y;
+                entityOriginEdit_[2] = origin.z;
             }
 
             ImGui::Text("Entity #%d", selectedEntity->id);
@@ -4472,6 +4518,7 @@ void App::drawPropertiesPanel(float height) {
                 ImGui::InputFloat3("##entity_origin", entityOriginEdit_, "%.1f");
             if (ImGui::IsItemActivated()) {
                 entityEditHistoryPushed_ = false;
+                entityOriginEditActive_ = true;
             }
             if (originEdited) {
                 const Vec3 origin{entityOriginEdit_[0], entityOriginEdit_[1],
@@ -4487,6 +4534,7 @@ void App::drawPropertiesPanel(float height) {
             }
             if (ImGui::IsItemDeactivated()) {
                 entityEditHistoryPushed_ = false;
+                entityOriginEditActive_ = false;
             }
 
             ImGui::Dummy(ImVec2(0.0f, S(4.0f)));
@@ -5203,7 +5251,7 @@ void App::drawModals() {
         ImGui::BulletText("Middle or right drag: pan     Alt+left drag: pan");
         ImGui::BulletText("Mouse wheel: zoom at cursor");
         ImGui::BulletText("Box tool: left drag to create a brush");
-        ImGui::BulletText("Select or Move tool: left drag a brush to move it on the grid");
+        ImGui::BulletText("Select or Move tool: left drag a brush, patch or entity on the grid");
         ImGui::BulletText("Rotate tool: drag around a brush to rotate it around Z (15 deg)");
         ImGui::SeparatorText("3D view");
         ImGui::BulletText("Right mouse: look around");
